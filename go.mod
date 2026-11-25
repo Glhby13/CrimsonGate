@@ -1,8 +1,14 @@
 module github.com/Glhby13/CrimsonGate
 
-go 1.27.1
+go 1.27.4
 
-require github.com/grafana/grafana-plugin-sdk-go v0.303.0
+require (
+	github.com/DATA-DOG/go-sqlmock v1.5.2
+	github.com/grafana/grafana-plugin-sdk-go v0.303.0
+	github.com/sijms/go-ora/v2 v2.9.0
+)
+
+replace github.com/sijms/go-ora/v2 => ./third_party/go-ora
 
 require (
 	github.com/BurntSushi/toml v1.6.0 // indirect

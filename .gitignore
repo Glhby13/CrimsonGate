@@ -46,3 +46,10 @@ ci/
 .idea
 
 .eslintcache
+.codegraph/
+
+# Local Oracle development credentials
+.env
+
+# Go test binaries
+*.test

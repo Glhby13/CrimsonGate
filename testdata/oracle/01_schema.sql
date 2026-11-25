@@ -1,0 +1,88 @@
+-- Author / Agent: Codex
+-- Demo-only: recreates the listed demo objects; run 02_data.sql afterwards.
+SET ECHO OFF VERIFY OFF SERVEROUTPUT ON
+WHENEVER SQLERROR EXIT SQL.SQLCODE ROLLBACK
+BEGIN
+  FOR o IN (
+    SELECT 'CG_METRICS' owner, 'SLOW_QUERY' object_name, 'VIEW' kind FROM dual UNION ALL
+    SELECT 'CG_SALES', 'ORDER_SUMMARY', 'VIEW' FROM dual UNION ALL
+    SELECT 'GRAFANA_RO', 'SERVER_METRICS', 'SYNONYM' FROM dual UNION ALL
+    SELECT 'CG_SALES', 'ORDERS', 'TABLE' FROM dual UNION ALL
+    SELECT 'CG_SALES', 'CUSTOMERS', 'TABLE' FROM dual UNION ALL
+    SELECT 'CG_HR', 'EMPLOYEES', 'TABLE' FROM dual UNION ALL
+    SELECT 'CG_HR', 'DEPARTMENTS', 'TABLE' FROM dual UNION ALL
+    SELECT 'CG_METRICS', 'TYPE_ZOO', 'TABLE' FROM dual UNION ALL
+    SELECT 'CG_METRICS', 'SERVER_METRICS', 'TABLE' FROM dual
+  ) LOOP
+    BEGIN
+      EXECUTE IMMEDIATE 'DROP ' || o.kind || ' ' || o.owner || '.' || o.object_name
+        || CASE WHEN o.kind = 'TABLE' THEN ' PURGE' END;
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLCODE NOT IN (-942, -1434) THEN RAISE; END IF;
+    END;
+  END LOOP;
+END;
+/
+CREATE TABLE CG_SALES.CUSTOMERS (
+  customer_id NUMBER(10) PRIMARY KEY,
+  customer_name VARCHAR2(100) NOT NULL,
+  city VARCHAR2(64), email VARCHAR2(128)
+);
+CREATE TABLE CG_SALES.ORDERS (
+  order_id NUMBER(10) PRIMARY KEY,
+  customer_id NUMBER(10) NOT NULL REFERENCES CG_SALES.CUSTOMERS(customer_id),
+  ordered_at TIMESTAMP(6) NOT NULL,
+  amount NUMBER(12,2) NOT NULL,
+  status VARCHAR2(16) NOT NULL
+);
+CREATE TABLE CG_HR.DEPARTMENTS (
+  department_id NUMBER(10) PRIMARY KEY,
+  department_name VARCHAR2(100) NOT NULL
+);
+CREATE TABLE CG_HR.EMPLOYEES (
+  employee_id NUMBER(10) PRIMARY KEY,
+  department_id NUMBER(10) REFERENCES CG_HR.DEPARTMENTS(department_id),
+  employee_name NVARCHAR2(100) NOT NULL,
+  hired_on DATE, salary NUMBER(12,2)
+);
+CREATE TABLE CG_METRICS.SERVER_METRICS (
+  ts TIMESTAMP(6) NOT NULL,
+  host VARCHAR2(64) NOT NULL,
+  cpu NUMBER(5,2), mem NUMBER(10),
+  PRIMARY KEY (ts, host)
+);
+CREATE TABLE CG_METRICS.TYPE_ZOO (
+  id NUMBER(10) PRIMARY KEY,
+  integer_value NUMBER(10), decimal_value NUMBER(18,6),
+  float_value BINARY_FLOAT, double_value BINARY_DOUBLE,
+  varchar_value VARCHAR2(100), nvarchar_value NVARCHAR2(100),
+  char_value CHAR(8), nchar_value NCHAR(8),
+  clob_value CLOB, nclob_value NCLOB, blob_value BLOB, raw_value RAW(16),
+  date_value DATE, timestamp_value TIMESTAMP(6),
+  timestamptz_value TIMESTAMP(6) WITH TIME ZONE,
+  timestampltz_value TIMESTAMP(6) WITH LOCAL TIME ZONE,
+  intervalym_value INTERVAL YEAR(3) TO MONTH,
+  intervalds_value INTERVAL DAY(3) TO SECOND(6)
+);
+CREATE OR REPLACE VIEW CG_SALES.ORDER_SUMMARY AS
+  SELECT c.customer_id, c.customer_name, COUNT(o.order_id) order_count,
+         NVL(SUM(o.amount), 0) total_amount
+  FROM CG_SALES.CUSTOMERS c LEFT JOIN CG_SALES.ORDERS o ON o.customer_id = c.customer_id
+  GROUP BY c.customer_id, c.customer_name;
+-- Bounded 100^4 arithmetic evaluations; expensive on purpose. No sleep/package grants.
+-- Query only for cancellation/timeout tests, never in a recurring dashboard.
+CREATE OR REPLACE VIEW CG_METRICS.SLOW_QUERY AS
+  SELECT SUM(SQRT(a.id + b.id + c.id + d.id)) work_units
+  FROM (SELECT LEVEL id FROM dual CONNECT BY LEVEL <= 100) a
+  CROSS JOIN (SELECT LEVEL id FROM dual CONNECT BY LEVEL <= 100) b
+  CROSS JOIN (SELECT LEVEL id FROM dual CONNECT BY LEVEL <= 100) c
+  CROSS JOIN (SELECT LEVEL id FROM dual CONNECT BY LEVEL <= 100) d;
+CREATE SYNONYM GRAFANA_RO.SERVER_METRICS FOR CG_METRICS.SERVER_METRICS;
+GRANT SELECT ON CG_SALES.CUSTOMERS TO GRAFANA_RO;
+GRANT SELECT ON CG_SALES.ORDERS TO GRAFANA_RO;
+GRANT SELECT ON CG_SALES.ORDER_SUMMARY TO GRAFANA_RO;
+GRANT SELECT ON CG_HR.DEPARTMENTS TO GRAFANA_RO;
+GRANT SELECT ON CG_HR.EMPLOYEES TO GRAFANA_RO;
+GRANT SELECT ON CG_METRICS.SERVER_METRICS TO GRAFANA_RO;
+GRANT SELECT ON CG_METRICS.TYPE_ZOO TO GRAFANA_RO;
+GRANT SELECT ON CG_METRICS.SLOW_QUERY TO GRAFANA_RO;

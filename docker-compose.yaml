@@ -3,3 +3,26 @@ services:
     extends:
       file: .config/docker-compose-base.yaml
       service: grafana
+  oracle:
+    image: gvenzl/oracle-free:23-slim
+    platform: linux/arm64
+    ports:
+      - '127.0.0.1:1521:1521'
+    environment:
+      ORACLE_PASSWORD: ${ORACLE_PASSWORD:?Set ORACLE_PASSWORD in .env}
+      CG_PASSWORD: ${CG_PASSWORD:?Set CG_PASSWORD in .env}
+      RO_PASSWORD: ${RO_PASSWORD:?Set RO_PASSWORD in .env}
+    healthcheck:
+      test: ['CMD-SHELL', 'healthcheck.sh && test -f /tmp/crimsongate-demo-ready']
+      interval: 10s
+      timeout: 5s
+      start_period: 180s
+      retries: 30
+    volumes:
+      - oracle-data:/opt/oracle/oradata
+      - ./testdata/oracle:/opt/crimsongate-demo:ro
+      - ./testdata/oracle/init:/container-entrypoint-initdb.d:ro
+      - ./testdata/oracle/init:/container-entrypoint-startdb.d:ro
+
+volumes:
+  oracle-data:

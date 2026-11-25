@@ -3,9 +3,9 @@ package main
 import (
 	"os"
 
+	"github.com/Glhby13/CrimsonGate/pkg/plugin"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/datasource"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
-	"github.com/Glhby13/CrimsonGate/pkg/plugin"
 )
 
 func main() {

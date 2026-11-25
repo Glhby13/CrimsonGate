@@ -1,26 +1,268 @@
-import { DataSourceInstanceSettings, CoreApp, ScopedVars } from '@grafana/data';
-import { DataSourceWithBackend, getTemplateSrv } from '@grafana/runtime';
+import {
+  CoreApp,
+  DataFrame,
+  DataFrameView,
+  DataQueryRequest,
+  DataQueryResponse,
+  DataSourceInstanceSettings,
+  MetricFindValue,
+  ScopedVars,
+} from '@grafana/data';
+import {
+  DB,
+  EditorMode,
+  RAQBFieldTypes,
+  ResponseParser,
+  SqlDatasource,
+  SQLOptions,
+  SQLQuery,
+  SqlQueryModel,
+  SQLSelectableValue,
+} from '@grafana/plugin-ui';
+import {
+  BackendDataSourceResponse,
+  DataSourceWithBackend,
+  getBackendSrv,
+  getTemplateSrv,
+  TemplateSrv,
+  toDataQueryResponse,
+} from '@grafana/runtime';
+import { lastValueFrom, map, Observable } from 'rxjs';
 
-import { MyQuery, MyDataSourceOptions, DEFAULT_QUERY } from './types';
+import { getOracleCompletionProvider, ORACLE_FUNCTIONS } from './sql/completion';
+import { parseMajorVersion, quoteLiteral, toOracleRawSql, toWireFormat } from './sql/oracle';
+import { ColumnInfo, OracleOptions, OracleQuery } from './types';
+import { OracleVariableSupport } from './variables';
 
-export class DataSource extends DataSourceWithBackend<MyQuery, MyDataSourceOptions> {
-  constructor(instanceSettings: DataSourceInstanceSettings<MyDataSourceOptions>) {
-    super(instanceSettings);
+const AGGREGATES = ['AVG', 'COUNT', 'MAX', 'MIN', 'SUM', 'MEDIAN', 'STDDEV', 'VARIANCE'];
+
+export function oracleTypeToRaqb(type: string): RAQBFieldTypes {
+  const t = type.toUpperCase();
+  if (/^(NUMBER|FLOAT|BINARY_FLOAT|BINARY_DOUBLE|INTEGER|DECIMAL)/.test(t)) {
+    return 'number';
+  }
+  if (t === 'DATE' || t.startsWith('TIMESTAMP')) {
+    return 'datetime';
+  }
+  return 'text';
+}
+
+/** Turn a frame into variable options, honouring __text/__value columns like the core SQL data sources. */
+export function frameToMetricFindValues(frame?: DataFrame): MetricFindValue[] {
+  if (!frame || frame.fields.length === 0) {
+    return [];
+  }
+  const textField = frame.fields.find((f) => f.name === '__text');
+  const valueField = frame.fields.find((f) => f.name === '__value');
+  const values: MetricFindValue[] = [];
+  const seen = new Set<string>();
+  if (textField && valueField) {
+    for (let i = 0; i < frame.length; i++) {
+      const text = String(textField.values[i]);
+      const key = `${text}\u0000${String(valueField.values[i])}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        values.push({ text, value: valueField.values[i] });
+      }
+    }
+    return values;
+  }
+  for (const field of frame.fields) {
+    for (const v of field.values) {
+      if (v === null || v === undefined) {
+        continue;
+      }
+      const text = String(v);
+      if (!seen.has(text)) {
+        seen.add(text);
+        values.push({ text });
+      }
+    }
+  }
+  return values;
+}
+
+export class CrimsonGateDataSource extends SqlDatasource {
+  /** Oracle major version, loaded lazily from the `version` resource; undefined until known. */
+  majorVersion?: number;
+  private versionPromise?: Promise<number | undefined>;
+  private columnCache = new Map<string, Promise<ColumnInfo[]>>();
+
+  constructor(
+    instanceSettings: DataSourceInstanceSettings<OracleOptions>,
+    templateSrv: TemplateSrv = getTemplateSrv()
+  ) {
+    super(instanceSettings as unknown as DataSourceInstanceSettings<SQLOptions>, templateSrv);
+    const user = instanceSettings.jsonData?.user;
+    // Oracle's default schema is the connecting user's schema (unquoted names are upper case).
+    this.dataset = user ? user.toUpperCase() : undefined;
+    this.variables = new OracleVariableSupport(this);
   }
 
-  getDefaultQuery(_: CoreApp): Partial<MyQuery> {
-    return DEFAULT_QUERY;
+  getDefaultQuery(_app: CoreApp): Partial<SQLQuery> {
+    return { editorMode: EditorMode.Builder, format: toWireFormat('table') } as unknown as Partial<SQLQuery>;
   }
 
-  applyTemplateVariables(query: MyQuery, scopedVars: ScopedVars) {
+  loadVersion(): Promise<number | undefined> {
+    if (!this.versionPromise) {
+      this.versionPromise = this.getResource<{ version?: string }>('version')
+        .then((r) => {
+          this.majorVersion = parseMajorVersion(r?.version);
+          return this.majorVersion;
+        })
+        .catch(() => {
+          this.versionPromise = undefined;
+          return undefined;
+        });
+    }
+    return this.versionPromise;
+  }
+
+  async fetchSchemas(): Promise<string[]> {
+    return (await this.getResource<string[]>('schemas')) ?? [];
+  }
+
+  async fetchTables(schema?: string): Promise<string[]> {
+    if (!schema) {
+      return [];
+    }
+    return (await this.getResource<string[]>('tables', { schema })) ?? [];
+  }
+
+  fetchColumns(schema: string | undefined, table: string): Promise<ColumnInfo[]> {
+    const s = schema || this.dataset || '';
+    const key = `${s}\u0000${table}`;
+    let p = this.columnCache.get(key);
+    if (!p) {
+      p = this.getResource<ColumnInfo[]>('columns', { schema: s, table }).then((r) => r ?? []);
+      p.catch(() => this.columnCache.delete(key));
+      this.columnCache.set(key, p);
+    }
+    return p;
+  }
+
+  getDB(): DB {
+    if (this.db !== undefined) {
+      return this.db;
+    }
     return {
-      ...query,
-      queryText: getTemplateSrv().replace(query.queryText, scopedVars),
+      init: async () => {
+        await this.loadVersion();
+        return true;
+      },
+      datasets: () => this.fetchSchemas(),
+      tables: (dataset?: string) => this.fetchTables(dataset),
+      fields: async (query: SQLQuery): Promise<SQLSelectableValue[]> => {
+        if (!query.table) {
+          return [];
+        }
+        const cols = await this.fetchColumns(query.dataset, query.table);
+        return cols.map((c) => ({
+          label: c.name,
+          value: c.name,
+          type: c.type,
+          raqbFieldType: oracleTypeToRaqb(c.type),
+        }));
+      },
+      validateQuery: (query: SQLQuery) => Promise.resolve({ query, error: '', isError: false, isValid: true }),
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- DB.dsID requires the numeric id
+      dsID: () => this.id,
+      lookup: async (path?: string) => {
+        if (!path) {
+          return (await this.fetchSchemas()).map((s) => ({ name: s, completion: s }));
+        }
+        return (await this.fetchTables(path)).map((t) => ({ name: t, completion: t }));
+      },
+      getSqlCompletionProvider: () =>
+        getOracleCompletionProvider({
+          schemas: () => this.fetchSchemas(),
+          tables: (schema) => this.fetchTables(schema || this.dataset),
+          columns: (schema, table) => this.fetchColumns(schema, table),
+        }),
+      toRawSql: (query: SQLQuery) => toOracleRawSql(query, this.majorVersion),
+      functions: () =>
+        Promise.resolve(
+          ORACLE_FUNCTIONS.filter((f) => AGGREGATES.includes(f.id)).map((f) => ({
+            id: f.id,
+            name: f.name,
+            description: f.description,
+          }))
+        ),
+      labels: new Map([['dataset', 'Schema']]),
     };
   }
 
-  filterQuery(query: MyQuery): boolean {
-    // if no query has been provided, prevent the query from being executed
-    return !!query.queryText;
+  getQueryModel(target?: SQLQuery, templateSrv?: TemplateSrv, scopedVars?: ScopedVars): SqlQueryModel {
+    const srv = templateSrv ?? this.templateSrv;
+    return {
+      interpolate: () => srv.replace(target?.rawSql ?? '', scopedVars, this.interpolateVariable),
+      quoteLiteral,
+    };
+  }
+
+  getResponseParser(): ResponseParser {
+    return { transformMetricFindResponse: frameToMetricFindValues };
+  }
+
+  filterQuery(query: SQLQuery): boolean {
+    return !query.hide && !!query.rawSql?.trim();
+  }
+
+  applyTemplateVariables(target: SQLQuery, scopedVars: ScopedVars): SQLQuery {
+    const q = super.applyTemplateVariables(target, scopedVars);
+    return { ...q, format: toWireFormat(target.format) } as unknown as SQLQuery;
+  }
+
+  /** Uses the backend health check (the inherited SQL check runs `SELECT 1`, which is invalid in Oracle). */
+  testDatasource() {
+    return DataSourceWithBackend.prototype.testDatasource.call(this);
+  }
+
+  async metricFindQuery(
+    query: string,
+    options?: { range?: DataQueryRequest['range']; searchFilter?: string }
+  ): Promise<MetricFindValue[]> {
+    const scoped: ScopedVars = {};
+    if (query.includes('__searchFilter')) {
+      scoped.__searchFilter = { value: `${options?.searchFilter ?? ''}%`, text: '' };
+    }
+    const rawSql = this.templateSrv.replace(query, scoped, this.interpolateVariable);
+    const frame = await this.runMeta(rawSql, 'tempvar', options?.range);
+    return frameToMetricFindValues(frame);
+  }
+
+  async runSql<T extends object>(
+    query: string,
+    options?: { range?: DataQueryRequest['range']; refId?: string }
+  ): Promise<DataFrameView<T>> {
+    const frame = await this.runMeta(query, options?.refId ?? 'meta', options?.range);
+    return new DataFrameView<T>(frame ?? { fields: [], length: 0 });
+  }
+
+  private runMeta(rawSql: string, refId: string, range?: DataQueryRequest['range']): Promise<DataFrame | undefined> {
+    const queries = [{ refId, rawSql, format: 'table', datasource: this.getRef() }];
+    return lastValueFrom(
+      getBackendSrv()
+        .fetch<BackendDataSourceResponse>({
+          url: '/api/ds/query',
+          method: 'POST',
+          data: { from: range?.from.valueOf().toString(), to: range?.to.valueOf().toString(), queries },
+          requestId: refId,
+        })
+        .pipe(map((res) => toDataQueryResponse(res, queries as unknown as SQLQuery[]).data[0] as DataFrame | undefined))
+    );
+  }
+
+  /** Runs variable queries (used by OracleVariableSupport). */
+  runVariableQuery(request: DataQueryRequest<OracleQuery>): Observable<DataQueryResponse> {
+    const target = request.targets[0];
+    return new Observable<DataQueryResponse>((sub) => {
+      this.metricFindQuery(target?.rawSql ?? '', { range: request.range })
+        .then((data) => {
+          sub.next({ data });
+          sub.complete();
+        })
+        .catch((e) => sub.error(e));
+    });
   }
 }

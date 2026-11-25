@@ -1,35 +1,99 @@
+// Author / Agent: Codex
 package models
 
 import (
 	"encoding/json"
 	"fmt"
-
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"regexp"
+	"strings"
 )
 
 type PluginSettings struct {
-	Path    string                `json:"path"`
-	Secrets *SecretPluginSettings `json:"-"`
+	Host                   string               `json:"host"`
+	Port                   int                  `json:"port"`
+	ConnectionType         string               `json:"connectionType"`
+	ServiceName            string               `json:"serviceName"`
+	SID                    string               `json:"sid"`
+	TNSDescriptor          string               `json:"tnsDescriptor"`
+	User                   string               `json:"user"`
+	TLSMode                string               `json:"tlsMode"`
+	WalletPath             string               `json:"walletPath"`
+	MaxOpenConns           int                  `json:"maxOpenConns"`
+	MaxIdleConns           int                  `json:"maxIdleConns"`
+	ConnMaxLifetimeSeconds int                  `json:"connMaxLifetimeSeconds"`
+	QueryTimeoutSeconds    int                  `json:"queryTimeoutSeconds"`
+	MaxRows                int                  `json:"maxRows"`
+	SessionTimeZone        string               `json:"sessionTimeZone"`
+	Secrets                SecretPluginSettings `json:"-"`
 }
-
-type SecretPluginSettings struct {
-	ApiKey string `json:"apiKey"`
-}
+type SecretPluginSettings struct{ Password, WalletPassword, TLSCACert, TLSClientCert, TLSClientKey string }
 
 func LoadPluginSettings(source backend.DataSourceInstanceSettings) (*PluginSettings, error) {
-	settings := PluginSettings{}
-	err := json.Unmarshal(source.JSONData, &settings)
-	if err != nil {
-		return nil, fmt.Errorf("could not unmarshal PluginSettings json: %w", err)
+	s := &PluginSettings{Port: 1521, ConnectionType: "serviceName", TLSMode: "disable", MaxOpenConns: 10, MaxIdleConns: 2, ConnMaxLifetimeSeconds: 14400, QueryTimeoutSeconds: 60, MaxRows: 100000}
+	if len(source.JSONData) > 0 {
+		if err := json.Unmarshal(source.JSONData, s); err != nil {
+			return nil, fmt.Errorf("invalid datasource settings JSON")
+		}
 	}
-
-	settings.Secrets = loadSecretPluginSettings(source.DecryptedSecureJSONData)
-
-	return &settings, nil
+	m := source.DecryptedSecureJSONData
+	s.Secrets = SecretPluginSettings{m["password"], m["walletPassword"], m["tlsCACert"], m["tlsClientCert"], m["tlsClientKey"]}
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
-func loadSecretPluginSettings(source map[string]string) *SecretPluginSettings {
-	return &SecretPluginSettings{
-		ApiKey: source["apiKey"],
+var zonePattern = regexp.MustCompile(`^[A-Za-z0-9_+:/.-]+$`)
+
+func (s *PluginSettings) Validate() error {
+	if strings.TrimSpace(s.User) == "" {
+		return fmt.Errorf("user is required")
 	}
+	if s.Secrets.Password == "" {
+		return fmt.Errorf("password is required")
+	}
+	if s.Port < 1 || s.Port > 65535 {
+		return fmt.Errorf("port must be between 1 and 65535")
+	}
+	switch s.ConnectionType {
+	case "serviceName":
+		if s.ServiceName == "" {
+			return fmt.Errorf("serviceName is required")
+		}
+	case "sid":
+		if s.SID == "" {
+			return fmt.Errorf("sid is required")
+		}
+	case "tns":
+		if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(s.TNSDescriptor)), "(DESCRIPTION=") {
+			return fmt.Errorf("tnsDescriptor must be a full DESCRIPTION")
+		}
+	default:
+		return fmt.Errorf("invalid connectionType")
+	}
+	if s.ConnectionType != "tns" && (s.Host == "" || strings.ContainsAny(s.Host, "()/\\?@\r\n")) {
+		return fmt.Errorf("invalid host")
+	}
+	switch s.TLSMode {
+	case "disable", "tcps", "tcps-skip-verify":
+	default:
+		return fmt.Errorf("invalid tlsMode")
+	}
+	if s.TLSMode == "disable" && (s.WalletPath != "" || s.Secrets.TLSCACert != "" || s.Secrets.TLSClientCert != "" || s.Secrets.TLSClientKey != "") {
+		return fmt.Errorf("TLS credentials require tcps")
+	}
+	if (s.Secrets.TLSClientCert == "") != (s.Secrets.TLSClientKey == "") {
+		return fmt.Errorf("tlsClientCert and tlsClientKey must be provided together")
+	}
+	if s.MaxOpenConns < 1 || s.MaxOpenConns > 1000 || s.MaxIdleConns < 0 || s.MaxIdleConns > s.MaxOpenConns {
+		return fmt.Errorf("invalid connection pool limits")
+	}
+	if s.ConnMaxLifetimeSeconds < 1 || s.ConnMaxLifetimeSeconds > 604800 || s.QueryTimeoutSeconds < 1 || s.QueryTimeoutSeconds > 86400 || s.MaxRows < 1 || s.MaxRows > 1000000 {
+		return fmt.Errorf("invalid lifetime, query timeout, or maxRows")
+	}
+	if s.SessionTimeZone != "" && !zonePattern.MatchString(s.SessionTimeZone) {
+		return fmt.Errorf("invalid sessionTimeZone")
+	}
+	return nil
 }

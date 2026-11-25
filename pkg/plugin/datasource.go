@@ -1,116 +1,284 @@
+// Author / Agent: Codex
 package plugin
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
-	"time"
-
+	"github.com/Glhby13/CrimsonGate/pkg/models"
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/instancemgmt"
 	"github.com/grafana/grafana-plugin-sdk-go/data"
-	"github.com/Glhby13/CrimsonGate/pkg/models"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
 )
 
-// Make sure Datasource implements required interfaces. This is important to do
-// since otherwise we will only get a not implemented error response from plugin in
-// runtime. In this example datasource instance implements backend.QueryDataHandler,
-// backend.CheckHealthHandler interfaces. Plugin should not implement all these
-// interfaces - only those which are required for a particular task.
 var (
 	_ backend.QueryDataHandler      = (*Datasource)(nil)
 	_ backend.CheckHealthHandler    = (*Datasource)(nil)
+	_ backend.CallResourceHandler   = (*Datasource)(nil)
 	_ instancemgmt.InstanceDisposer = (*Datasource)(nil)
 )
 
-// NewDatasource creates a new datasource instance.
-func NewDatasource(_ context.Context, _ backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
-	return &Datasource{}, nil
+type Datasource struct {
+	db       *sql.DB
+	settings *models.PluginSettings
 }
 
-// Datasource is an example datasource which can respond to data queries, reports
-// its health and has streaming skills.
-type Datasource struct{}
-
-// Dispose here tells plugin SDK that plugin wants to clean up resources when a new instance
-// created. As soon as datasource settings change detected by SDK old datasource instance will
-// be disposed and a new one will be created using NewSampleDatasource factory function.
+func NewDatasource(_ context.Context, source backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
+	s, err := models.LoadPluginSettings(source)
+	if err != nil {
+		return nil, err
+	}
+	c, err := connector(s)
+	if err != nil {
+		return nil, err
+	}
+	db := sql.OpenDB(c)
+	db.SetMaxOpenConns(s.MaxOpenConns)
+	db.SetMaxIdleConns(s.MaxIdleConns)
+	db.SetConnMaxLifetime(time.Duration(s.ConnMaxLifetimeSeconds) * time.Second)
+	return &Datasource{db: db, settings: s}, nil
+}
 func (d *Datasource) Dispose() {
-	// Clean up datasource instance resources.
+	if d.db != nil {
+		_ = d.db.Close()
+	}
 }
 
-// QueryData handles multiple queries and returns multiple responses.
-// req contains the queries []DataQuery (where each query contains RefID as a unique identifier).
-// The QueryDataResponse contains a map of RefID to the response for each query, and each response
-// contains Frames ([]*Frame).
+type queryModel struct {
+	RawSQL string `json:"rawSql"`
+	Format string `json:"format"`
+	Hide   bool   `json:"hide"`
+}
+
 func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
-	// create response struct
-	response := backend.NewQueryDataResponse()
-
-	// loop over queries and execute them individually.
+	r := backend.NewQueryDataResponse()
 	for _, q := range req.Queries {
-		res := d.query(ctx, req.PluginContext, q)
-
-		// save the response in a hashmap
-		// based on with RefID as identifier
-		response.Responses[q.RefID] = res
+		r.Responses[q.RefID] = d.query(ctx, q)
 	}
-
-	return response, nil
+	return r, nil
+}
+func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.DataResponse {
+	var m queryModel
+	if len(q.JSON) == 0 {
+		return backend.DataResponse{}
+	}
+	if err := json.Unmarshal(q.JSON, &m); err != nil {
+		return backend.ErrDataResponse(backend.StatusBadRequest, "invalid query JSON")
+	}
+	if m.Hide || strings.TrimSpace(m.RawSQL) == "" {
+		return backend.DataResponse{}
+	}
+	if m.Format != "" && m.Format != "table" && m.Format != "time_series" {
+		return backend.ErrDataResponse(backend.StatusBadRequest, "format must be table or time_series")
+	}
+	var fillStep time.Duration
+	query, fill, err := expandMacros(m.RawSQL, q, &fillStep)
+	if err != nil {
+		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(d.settings.QueryTimeoutSeconds)*time.Second)
+	defer cancel()
+	rows, err := d.db.QueryContext(ctx, query)
+	if err != nil {
+		return backend.ErrDataResponse(backend.StatusBadRequest, safeError(err))
+	}
+	defer func() { _ = rows.Close() }()
+	frame, err := readFrame(rows, q.RefID, d.settings.MaxRows)
+	if err != nil {
+		return backend.ErrDataResponse(backend.StatusBadRequest, safeError(err))
+	}
+	if m.Format == "time_series" && len(frame.Fields) > 0 {
+		// Epoch grouping and user-supplied epoch time columns are seconds since UTC epoch.
+		for i, f := range frame.Fields {
+			if strings.EqualFold(f.Name, "time") && f.Type() != data.FieldTypeNullableTime {
+				times := make([]*time.Time, f.Len())
+				for j := 0; j < f.Len(); j++ {
+					v := f.At(j)
+					var n float64
+					switch x := v.(type) {
+					case *float64:
+						if x == nil {
+							continue
+						}
+						n = *x
+					case *int64:
+						if x == nil {
+							continue
+						}
+						n = float64(*x)
+					default:
+						return backend.ErrDataResponse(backend.StatusBadRequest, "time column must be a timestamp or epoch seconds")
+					}
+					t := time.Unix(0, int64(n*1e9)).UTC()
+					times[j] = &t
+				}
+				frame.Fields[i] = data.NewField("time", nil, times)
+			}
+		}
+		promoteForFill(frame, fill)
+		schema := frame.TimeSeriesSchema()
+		if schema.Type == data.TimeSeriesTypeLong {
+			meta := frame.Meta
+			frame, err = data.LongToWideWithLimit(frame, fill, min(int64(10000000), int64(d.settings.MaxRows)*int64(len(frame.Fields))))
+			if err != nil {
+				return backend.ErrDataResponse(backend.StatusBadRequest, "time series conversion failed: sort time ascending and provide numeric values")
+			}
+			frame.Meta = meta
+		} else if schema.Type != data.TimeSeriesTypeWide && frame.Rows() > 0 {
+			return backend.ErrDataResponse(backend.StatusBadRequest, "time_series requires a time column and numeric values")
+		}
+		frame, err = fillTimeGrid(frame, fillStep, fill, d.settings.MaxRows)
+		if err != nil {
+			return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+		}
+		if frame.Meta == nil {
+			frame.Meta = &data.FrameMeta{}
+		}
+		frame.Meta.Type = data.FrameTypeTimeSeriesWide
+	}
+	return backend.DataResponse{Frames: data.Frames{frame}}
 }
 
-type queryModel struct{}
+var versionPattern = regexp.MustCompile(`\d+\.\d+(?:\.\d+)*`)
 
-func (d *Datasource) query(_ context.Context, pCtx backend.PluginContext, query backend.DataQuery) backend.DataResponse {
-	var response backend.DataResponse
-
-	// Unmarshal the JSON into our queryModel.
-	var qm queryModel
-
-	err := json.Unmarshal(query.JSON, &qm)
+func (d *Datasource) version(ctx context.Context) (string, error) {
+	var banner string
+	err := d.db.QueryRowContext(ctx, "SELECT banner FROM v$version WHERE ROWNUM=1").Scan(&banner)
 	if err != nil {
-		return backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("json unmarshal: %v", err.Error()))
+		rows, e := d.db.QueryContext(ctx, "SELECT * FROM PRODUCT_COMPONENT_VERSION")
+		if e != nil {
+			return "", e
+		}
+		defer func() { _ = rows.Close() }()
+		cols, e := rows.Columns()
+		if e != nil {
+			return "", e
+		}
+		values := make([]any, len(cols))
+		dest := make([]any, len(cols))
+		for i := range values {
+			dest[i] = &values[i]
+		}
+		for rows.Next() {
+			if e = rows.Scan(dest...); e != nil {
+				return "", e
+			}
+			var product, version string
+			for i, name := range cols {
+				if strings.EqualFold(name, "PRODUCT") {
+					product = fmt.Sprint(values[i])
+				}
+				if strings.EqualFold(name, "VERSION") {
+					version = fmt.Sprint(values[i])
+				}
+			}
+			if strings.Contains(strings.ToUpper(product), "ORACLE") {
+				return versionPattern.FindString(version), nil
+			}
+		}
+		if e = rows.Err(); e != nil {
+			return "", e
+		}
+		return "", fmt.Errorf("oracle version not available")
 	}
-
-	// create data frame response.
-	// For an overview on data frames and how grafana handles them:
-	// https://grafana.com/developers/plugin-tools/introduction/data-frames
-	frame := data.NewFrame("response")
-
-	// add fields.
-	frame.Fields = append(frame.Fields,
-		data.NewField("time", nil, []time.Time{query.TimeRange.From, query.TimeRange.To}),
-		data.NewField("values", nil, []int64{10, 20}),
-	)
-
-	// add the frames to the response.
-	response.Frames = append(response.Frames, frame)
-
-	return response
+	v := versionPattern.FindString(banner)
+	if v == "" {
+		return "", fmt.Errorf("oracle version not available")
+	}
+	return v, nil
 }
-
-// CheckHealth handles health checks sent from Grafana to the plugin.
-// The main use case for these health checks is the test button on the
-// datasource configuration page which allows users to verify that
-// a datasource is working as expected.
-func (d *Datasource) CheckHealth(_ context.Context, req *backend.CheckHealthRequest) (*backend.CheckHealthResult, error) {
-	res := &backend.CheckHealthResult{}
-	config, err := models.LoadPluginSettings(*req.PluginContext.DataSourceInstanceSettings)
-
+func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequest) (*backend.CheckHealthResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(d.settings.QueryTimeoutSeconds)*time.Second)
+	defer cancel()
+	v, err := d.version(ctx)
 	if err != nil {
-		res.Status = backend.HealthStatusError
-		res.Message = "Unable to load settings"
-		return res, nil
+		return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: safeError(err)}, nil
 	}
-
-	if config.Secrets.ApiKey == "" {
-		res.Status = backend.HealthStatusError
-		res.Message = "API key is missing"
-		return res, nil
+	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: "Connected. Oracle " + v}, nil
+}
+func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
+	send := func(status int, v any) error {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		return sender.Send(&backend.CallResourceResponse{Status: status, Headers: map[string][]string{"Content-Type": {"application/json"}}, Body: b})
 	}
-
-	return &backend.CheckHealthResult{
-		Status:  backend.HealthStatusOk,
-		Message: "Data source is working",
-	}, nil
+	if req.Method != http.MethodGet {
+		return send(http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+	}
+	u, err := url.Parse(req.URL)
+	if err != nil {
+		return send(http.StatusBadRequest, map[string]string{"error": "invalid resource URL"})
+	}
+	path := strings.Trim(req.Path, "/")
+	if path == "" {
+		path = strings.Trim(u.Path, "/")
+	}
+	params := u.Query()
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(d.settings.QueryTimeoutSeconds)*time.Second)
+	defer cancel()
+	if path == "version" {
+		v, e := d.version(ctx)
+		if e != nil {
+			return send(http.StatusBadGateway, map[string]string{"error": safeError(e)})
+		}
+		return send(http.StatusOK, map[string]string{"version": v})
+	}
+	var query string
+	var args []any
+	switch path {
+	case "schemas":
+		query = `SELECT DISTINCT owner FROM (SELECT owner FROM all_tables UNION SELECT owner FROM all_views) WHERE owner NOT IN ('SYS','SYSTEM','OUTLN','DBSNMP','APPQOSSYS','AUDSYS','CTXSYS','DVSYS','DVF','GSMADMIN_INTERNAL','LBACSYS','MDSYS','OJVMSYS','OLAPSYS','ORDDATA','ORDPLUGINS','ORDSYS','SI_INFORMTN_SCHEMA','WMSYS','XDB','XS$NULL','ANONYMOUS','APEX_PUBLIC_USER','FLOWS_FILES','DIP','ORACLE_OCM','REMOTE_SCHEDULER_AGENT','SYSBACKUP','SYSDG','SYSKM','SYSRAC','GGSYS','GSMCATUSER','GSMUSER','MDDATA','DGPDB_INT','SYS$UMF') AND owner NOT LIKE 'APEX\_%' ESCAPE '\' AND owner NOT LIKE 'FLOWS\_%' ESCAPE '\' ORDER BY owner`
+	case "tables":
+		if params.Get("schema") == "" {
+			return send(400, map[string]string{"error": "schema is required"})
+		}
+		query = "SELECT table_name FROM all_tables WHERE owner=:1 UNION SELECT view_name FROM all_views WHERE owner=:2 ORDER BY 1"
+		args = []any{params.Get("schema"), params.Get("schema")}
+	case "columns":
+		if params.Get("schema") == "" || params.Get("table") == "" {
+			return send(400, map[string]string{"error": "schema and table are required"})
+		}
+		query = "SELECT column_name, data_type FROM all_tab_columns WHERE owner=:1 AND table_name=:2 ORDER BY column_id"
+		args = []any{params.Get("schema"), params.Get("table")}
+	default:
+		return send(http.StatusNotFound, map[string]string{"error": "unknown resource"})
+	}
+	rows, err := d.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return send(502, map[string]string{"error": safeError(err)})
+	}
+	defer func() { _ = rows.Close() }()
+	names := []string{}
+	columns := []map[string]string{}
+	for rows.Next() {
+		if len(names)+len(columns) >= d.settings.MaxRows {
+			return send(413, map[string]string{"error": "metadata exceeds maxRows"})
+		}
+		var name, typ string
+		if path == "columns" {
+			err = rows.Scan(&name, &typ)
+			columns = append(columns, map[string]string{"name": name, "type": typ})
+		} else {
+			err = rows.Scan(&name)
+			names = append(names, name)
+		}
+		if err != nil {
+			return send(502, map[string]string{"error": safeError(err)})
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return send(502, map[string]string{"error": safeError(err)})
+	}
+	if path == "columns" {
+		return send(200, columns)
+	}
+	return send(200, names)
 }

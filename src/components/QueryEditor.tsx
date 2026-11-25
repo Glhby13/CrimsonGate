@@ -1,45 +1,47 @@
-import React, { ChangeEvent } from 'react';
-import { InlineField, Input, Stack } from '@grafana/ui';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { QueryEditorProps } from '@grafana/data';
-import { DataSource } from '../datasource';
-import { MyDataSourceOptions, MyQuery } from '../types';
+import { SQLOptions, SQLQuery, SqlQueryEditor } from '@grafana/plugin-ui';
 
-type Props = QueryEditorProps<DataSource, MyQuery, MyDataSourceOptions>;
+import type { CrimsonGateDataSource } from '../datasource';
+import { toEditorFormat, toWireFormat } from '../sql/oracle';
 
-export function QueryEditor({ query, onChange, onRunQuery }: Props) {
-  const onQueryTextChange = (event: ChangeEvent<HTMLInputElement>) => {
-    onChange({ ...query, queryText: event.target.value });
-  };
+export type Props = QueryEditorProps<CrimsonGateDataSource, SQLQuery, SQLOptions>;
 
-  const onConstantChange = (event: ChangeEvent<HTMLInputElement>) => {
-    onChange({ ...query, constant: parseFloat(event.target.value) });
-    // executes the query
-    onRunQuery();
-  };
+/**
+ * Wraps plugin-ui's SqlQueryEditor. The editor works with plugin-ui's numeric QueryFormat,
+ * while the stored query (dashboards, alerting) uses the backend's "table" / "time_series" strings.
+ */
+export function QueryEditor(props: Props) {
+  const { datasource, query, onChange } = props;
+  const [, setVersion] = useState<number | undefined>(datasource.majorVersion);
 
-  const { queryText, constant } = query;
+  useEffect(() => {
+    let active = true;
+    datasource.loadVersion().then((v) => {
+      if (active) {
+        setVersion(v);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [datasource]);
+
+  const editorQuery = useMemo<SQLQuery>(
+    () => ({ ...query, format: query.format === undefined ? undefined : toEditorFormat(query.format) }),
+    [query]
+  );
+
+  const onEditorChange = useCallback(
+    (q: SQLQuery) => {
+      onChange({ ...q, format: toWireFormat(q.format) } as unknown as SQLQuery);
+    },
+    [onChange]
+  );
 
   return (
-    <Stack gap={0}>
-      <InlineField label="Constant">
-        <Input
-          id="query-editor-constant"
-          onChange={onConstantChange}
-          value={constant}
-          width={8}
-          type="number"
-          step="0.1"
-        />
-      </InlineField>
-      <InlineField label="Query Text" labelWidth={16} tooltip="Not used yet">
-        <Input
-          id="query-editor-query-text"
-          onChange={onQueryTextChange}
-          value={queryText || ''}
-          required
-          placeholder="Enter a query"
-        />
-      </InlineField>
-    </Stack>
+    <div aria-label="CrimsonGate query editor" data-testid="crimsongate-query-editor">
+      <SqlQueryEditor {...props} query={editorQuery} onChange={onEditorChange} language="plsql" />
+    </div>
   );
 }
