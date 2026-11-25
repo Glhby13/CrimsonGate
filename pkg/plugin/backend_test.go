@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Glhby13/CrimsonGate/pkg/models"
@@ -304,5 +305,221 @@ func TestUTF8RuneBoundaryTruncation(t *testing.T) {
 	}
 	if e = m.ExpectationsWereMet(); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestQueryModelFormat(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+
+	cases := []struct {
+		name           string
+		rawJSON        string
+		wantUnmarshal  queryFormat
+		wantUnmarshalE bool
+		wantErr        string
+		wantTimeSeries bool
+	}{
+		{
+			name:          "string table",
+			rawJSON:       `{"rawSql":"SELECT v FROM t","format":"table"}`,
+			wantUnmarshal: queryFormatTable,
+		},
+		{
+			name:           "string time_series",
+			rawJSON:        `{"rawSql":"SELECT time, cpu FROM t","format":"time_series"}`,
+			wantUnmarshal:  queryFormatTimeSeries,
+			wantTimeSeries: true,
+		},
+		{
+			name:          "empty string defaults to table",
+			rawJSON:       `{"rawSql":"SELECT v FROM t","format":""}`,
+			wantUnmarshal: "",
+		},
+		{
+			name:          "omitted format defaults to table",
+			rawJSON:       `{"rawSql":"SELECT v FROM t"}`,
+			wantUnmarshal: "",
+		},
+		{
+			name:          "null format defaults to table",
+			rawJSON:       `{"rawSql":"SELECT v FROM t","format":null}`,
+			wantUnmarshal: "",
+		},
+		{
+			name:           "numeric 0 maps to time_series (QueryFormat.Timeseries)",
+			rawJSON:        `{"rawSql":"SELECT time, cpu FROM t","format":0}`,
+			wantUnmarshal:  queryFormatTimeSeries,
+			wantTimeSeries: true,
+		},
+		{
+			name:          "numeric 1 maps to table (QueryFormat.Table)",
+			rawJSON:       `{"rawSql":"SELECT v FROM t","format":1}`,
+			wantUnmarshal: queryFormatTable,
+		},
+		{
+			name:          "unknown numeric 2 (QueryFormat.Logs) rejected",
+			rawJSON:       `{"rawSql":"SELECT v FROM t","format":2}`,
+			wantUnmarshal: "2",
+			wantErr:       "format must be table or time_series",
+		},
+		{
+			name:          "negative numeric rejected",
+			rawJSON:       `{"rawSql":"SELECT v FROM t","format":-1}`,
+			wantUnmarshal: "-1",
+			wantErr:       "format must be table or time_series",
+		},
+		{
+			name:          "fractional numeric rejected",
+			rawJSON:       `{"rawSql":"SELECT v FROM t","format":1.5}`,
+			wantUnmarshal: "1.5",
+			wantErr:       "format must be table or time_series",
+		},
+		{
+			name:          "unknown string rejected",
+			rawJSON:       `{"rawSql":"SELECT v FROM t","format":"logs"}`,
+			wantUnmarshal: "logs",
+			wantErr:       "format must be table or time_series",
+		},
+		{
+			name:          "quoted digit string rejected",
+			rawJSON:       `{"rawSql":"SELECT v FROM t","format":"0"}`,
+			wantUnmarshal: "0",
+			wantErr:       "format must be table or time_series",
+		},
+		{
+			name:           "boolean format fails JSON unmarshal",
+			rawJSON:        `{"rawSql":"SELECT v FROM t","format":true}`,
+			wantUnmarshalE: true,
+			wantErr:        "invalid query JSON",
+		},
+		{
+			name:           "object format fails JSON unmarshal",
+			rawJSON:        `{"rawSql":"SELECT v FROM t","format":{}}`,
+			wantUnmarshalE: true,
+			wantErr:        "invalid query JSON",
+		},
+		{
+			name:           "array format fails JSON unmarshal",
+			rawJSON:        `{"rawSql":"SELECT v FROM t","format":[]}`,
+			wantUnmarshalE: true,
+			wantErr:        "invalid query JSON",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var model queryModel
+			err := json.Unmarshal([]byte(tc.rawJSON), &model)
+			if tc.wantUnmarshalE {
+				if err == nil {
+					t.Fatalf("expected unmarshal error, got format=%q", model.Format)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("unexpected unmarshal error: %v", err)
+				}
+				if model.Format != tc.wantUnmarshal {
+					t.Fatalf("format=%q, want %q", model.Format, tc.wantUnmarshal)
+				}
+			}
+
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+
+			if tc.wantErr == "" {
+				if tc.wantTimeSeries {
+					rows := sqlmock.NewRowsWithColumnDefinition(
+						sqlmock.NewColumn("time").OfType("TIMESTAMP", now),
+						sqlmock.NewColumn("cpu").OfType("NUMBER", float64(0)).WithPrecisionAndScale(10, 2),
+					).AddRow(now, 42.5)
+					mock.ExpectQuery("SELECT").WillReturnRows(rows)
+				} else {
+					rows := sqlmock.NewRowsWithColumnDefinition(
+						sqlmock.NewColumn("v").OfType("VARCHAR2", ""),
+					).AddRow("ok")
+					mock.ExpectQuery("SELECT").WillReturnRows(rows)
+				}
+			}
+
+			d := Datasource{db: db, settings: &models.PluginSettings{QueryTimeoutSeconds: 2, MaxRows: 100}}
+			resp := d.query(context.Background(), backend.DataQuery{RefID: "A", JSON: []byte(tc.rawJSON)})
+			if tc.wantErr != "" {
+				if resp.Error == nil {
+					t.Fatalf("expected error %q, got nil", tc.wantErr)
+				}
+				if resp.Status != backend.StatusBadRequest || !strings.Contains(resp.Error.Error(), tc.wantErr) {
+					t.Fatalf("got status=%v err=%v, want BadRequest containing %q", resp.Status, resp.Error, tc.wantErr)
+				}
+			} else {
+				if resp.Error != nil {
+					t.Fatalf("unexpected error: %v", resp.Error)
+				}
+				if len(resp.Frames) != 1 {
+					t.Fatalf("expected 1 frame, got %d", len(resp.Frames))
+				}
+				if tc.wantTimeSeries {
+					if resp.Frames[0].Meta == nil || resp.Frames[0].Meta.Type != data.FrameTypeTimeSeriesWide {
+						t.Fatalf("expected TimeSeriesWide frame meta, got %+v", resp.Frames[0].Meta)
+					}
+				} else if resp.Frames[0].Meta != nil && resp.Frames[0].Meta.Type == data.FrameTypeTimeSeriesWide {
+					t.Fatalf("did not expect TimeSeriesWide for table format")
+				}
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestMacroQuotedIdentifiers(t *testing.T) {
+	q := backend.DataQuery{
+		Interval:  5 * time.Minute,
+		TimeRange: backend.TimeRange{From: time.Unix(100, 0).UTC(), To: time.Unix(200, 0).UTC()},
+	}
+	cases := []struct {
+		name         string
+		sql          string
+		wantContains string
+	}{
+		{
+			name:         "plain uppercase identifier",
+			sql:          `SELECT * FROM T WHERE $__timeFilter(CREATED_AT)`,
+			wantContains: `(CREATED_AT BETWEEN TO_TIMESTAMP_TZ(`,
+		},
+		{
+			name:         "quoted mixed-case identifier",
+			sql:          `SELECT * FROM "MixedTable" WHERE $__timeFilter("MixedTs")`,
+			wantContains: `("MixedTs" BETWEEN TO_TIMESTAMP_TZ(`,
+		},
+		{
+			name:         "quoted identifier with embedded double quote",
+			sql:          `SELECT * FROM T WHERE $__timeFilter("My""Ts")`,
+			wantContains: `("My""Ts" BETWEEN TO_TIMESTAMP_TZ(`,
+		},
+		{
+			name:         "quoted identifier with space in timeGroupAlias",
+			sql:          `SELECT $__timeGroupAlias("Order Date", '5m') FROM T`,
+			wantContains: `CAST("Order Date" AS TIMESTAMP WITH TIME ZONE)`,
+		},
+		{
+			name:         "table-qualified mixed-case identifier",
+			sql:          `SELECT * FROM T t WHERE $__unixEpochFilter(t."Epoch,Col")`,
+			wantContains: `(t."Epoch,Col" BETWEEN 100 AND 200)`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := expandMacros(tc.sql, q)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !strings.Contains(got, tc.wantContains) {
+				t.Fatalf("got %q, want substring %q", got, tc.wantContains)
+			}
+		})
 	}
 }

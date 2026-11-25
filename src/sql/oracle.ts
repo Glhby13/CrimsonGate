@@ -2,9 +2,62 @@ import { QueryFormat, SQLExpression, SQLQuery } from '@grafana/plugin-ui';
 
 import { OracleFormat } from '../types';
 
+const PLAIN_UPPER_IDENT = /^[A-Z][A-Z0-9_$#]*$/;
+const QUOTED_IDENT = /^"(?:[^"]|"")*"$/;
+const SAFE_NUMBER_LITERAL = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+
+const SQL_WHERE_KEYWORDS = new Set([
+  'ALL',
+  'AND',
+  'ANY',
+  'AS',
+  'BETWEEN',
+  'CASE',
+  'CAST',
+  'CURRENT_DATE',
+  'CURRENT_TIMESTAMP',
+  'DATE',
+  'ELSE',
+  'END',
+  'ESCAPE',
+  'EXISTS',
+  'FALSE',
+  'FROM',
+  'IN',
+  'INTERVAL',
+  'IS',
+  'LIKE',
+  'LOCAL',
+  'NOT',
+  'NULL',
+  'OR',
+  'ROWNUM',
+  'SOME',
+  'SYSDATE',
+  'SYSTIMESTAMP',
+  'THEN',
+  'TIME',
+  'TIMESTAMP',
+  'TRUE',
+  'WHEN',
+  'WITH',
+  'ZONE',
+]);
+
 /** Quote an Oracle identifier: "NAME", doubling embedded double quotes. */
 export function quoteIdentifier(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Quote an Oracle identifier when it is mixed-case or contains special characters.
+ * Plain upper-case identifiers (`[A-Z][A-Z0-9_$#]*`) and already-quoted identifiers stay as-is.
+ */
+export function quoteIdentifierIfNeeded(name: string): string {
+  if (name === '' || QUOTED_IDENT.test(name) || PLAIN_UPPER_IDENT.test(name)) {
+    return name;
+  }
+  return quoteIdentifier(name);
 }
 
 /** Quote an Oracle string literal: 'value', doubling embedded single quotes. */
@@ -24,7 +77,7 @@ export function escapeLiteral(value: string): string {
  */
 export function quoteColumn(name: string): string {
   const trimmed = name.trim();
-  if (trimmed === '' || trimmed === '*' || trimmed.startsWith('"') || trimmed.startsWith('$')) {
+  if (trimmed === '' || trimmed === '*' || QUOTED_IDENT.test(trimmed) || trimmed.startsWith('$')) {
     return trimmed;
   }
   if (/[()\s,+\-*/|'.]/.test(trimmed)) {
@@ -35,11 +88,11 @@ export function quoteColumn(name: string): string {
 
 /** Qualified table reference: "SCHEMA"."TABLE" (schema optional). */
 export function qualifiedTable(table: string, schema?: string): string {
-  const t = table.startsWith('"') || table.startsWith('$') ? table : quoteIdentifier(table);
+  const t = QUOTED_IDENT.test(table) || table.startsWith('$') ? table : quoteIdentifier(table);
   if (!schema) {
     return t;
   }
-  const s = schema.startsWith('"') || schema.startsWith('$') ? schema : quoteIdentifier(schema);
+  const s = QUOTED_IDENT.test(schema) || schema.startsWith('$') ? schema : quoteIdentifier(schema);
   return `${s}.${t}`;
 }
 
@@ -79,6 +132,333 @@ function selectClause(sql: SQLExpression): string {
   return cols.length ? cols.join(', ') : '';
 }
 
+interface WhereNode {
+  type?: string;
+  properties?: {
+    conjunction?: string;
+    not?: boolean;
+    field?: string;
+    operator?: string;
+    value?: unknown[];
+    valueSrc?: Array<string | null | undefined>;
+    valueType?: Array<string | null | undefined>;
+  };
+  children1?: Record<string, WhereNode> | WhereNode[];
+}
+
+function formatWhereValue(val: unknown, valueType?: string | null, valueSrc?: string | null): string | undefined {
+  if (val === undefined || val === null) {
+    return undefined;
+  }
+  if (valueSrc === 'field') {
+    const col = String(val).trim();
+    return col ? quoteIdentifierIfNeeded(col) : undefined;
+  }
+  if (valueType === 'number') {
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return String(val);
+    }
+    if (typeof val === 'string' && SAFE_NUMBER_LITERAL.test(val.trim())) {
+      const parsed = Number(val.trim());
+      if (Number.isFinite(parsed)) {
+        return String(parsed);
+      }
+    }
+    return quoteLiteral(String(val));
+  }
+  if (valueType === 'boolean') {
+    return val ? 'TRUE' : 'FALSE';
+  }
+  return quoteLiteral(String(val));
+}
+
+function formatWhereRule(props: NonNullable<WhereNode['properties']>): { sql?: string; supported: boolean } {
+  const rawField = props.field;
+  const op = props.operator;
+  if (!rawField || !op) {
+    return { supported: true };
+  }
+  const field = quoteIdentifierIfNeeded(rawField);
+  const values = props.value ?? [];
+  const valueSrcs = props.valueSrc ?? [];
+  const valueTypes = props.valueType ?? [];
+
+  switch (op) {
+    case 'is_null':
+    case 'is_empty':
+      return { sql: `${field} IS NULL`, supported: true };
+    case 'is_not_null':
+    case 'is_not_empty':
+      return { sql: `${field} IS NOT NULL`, supported: true };
+    case 'equal':
+    case 'select_equals':
+    case 'not_equal':
+    case 'select_not_equals':
+    case 'less':
+    case 'less_or_equal':
+    case 'greater':
+    case 'greater_or_equal': {
+      const sqlOp: Record<string, string> = {
+        equal: '=',
+        select_equals: '=',
+        not_equal: '<>',
+        select_not_equals: '<>',
+        less: '<',
+        less_or_equal: '<=',
+        greater: '>',
+        greater_or_equal: '>=',
+      };
+      const rhs = formatWhereValue(values[0], valueTypes[0], valueSrcs[0]);
+      if (rhs === undefined) {
+        return { supported: true };
+      }
+      return { sql: `${field} ${sqlOp[op]} ${rhs}`, supported: true };
+    }
+    case 'like':
+    case 'not_like':
+    case 'starts_with':
+    case 'ends_with': {
+      if (values[0] === undefined || values[0] === null) {
+        return { supported: true };
+      }
+      const raw = String(values[0]);
+      const pattern = op === 'starts_with' ? `${raw}%` : op === 'ends_with' ? `%${raw}` : `%${raw}%`;
+      const keyword = op === 'not_like' ? 'NOT LIKE' : 'LIKE';
+      return { sql: `${field} ${keyword} ${quoteLiteral(pattern)}`, supported: true };
+    }
+    case 'between':
+    case 'not_between': {
+      const lo = formatWhereValue(values[0], valueTypes[0], valueSrcs[0]);
+      const hi = formatWhereValue(values[1], valueTypes[1], valueSrcs[1]);
+      if (lo === undefined || hi === undefined) {
+        return { supported: true };
+      }
+      const keyword = op === 'not_between' ? 'NOT BETWEEN' : 'BETWEEN';
+      return { sql: `${field} ${keyword} ${lo} AND ${hi}`, supported: true };
+    }
+    case 'select_any_in':
+    case 'select_not_any_in': {
+      const raw = values[0];
+      if (raw === undefined || raw === null) {
+        return { supported: true };
+      }
+      const items = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : [raw];
+      const formatted = items
+        .map((item) => formatWhereValue(item, valueTypes[0], valueSrcs[0]))
+        .filter((v): v is string => v !== undefined);
+      if (formatted.length === 0) {
+        return { supported: true };
+      }
+      const keyword = op === 'select_not_any_in' ? 'NOT IN' : 'IN';
+      return { sql: `${field} ${keyword} (${formatted.join(', ')})`, supported: true };
+    }
+    default:
+      return { supported: false };
+  }
+}
+
+function formatWhereNode(node: WhereNode | undefined): { sql?: string; supported: boolean } {
+  if (!node || typeof node !== 'object') {
+    return { supported: true };
+  }
+  if (node.type === 'rule') {
+    return node.properties ? formatWhereRule(node.properties) : { supported: true };
+  }
+  if (node.type === 'group' || node.type === 'rule_group') {
+    const rawChildren = node.children1;
+    const children = Array.isArray(rawChildren)
+      ? rawChildren
+      : rawChildren && typeof rawChildren === 'object'
+        ? Object.values(rawChildren)
+        : [];
+    const parts: string[] = [];
+    for (const child of children) {
+      const res = formatWhereNode(child);
+      if (!res.supported) {
+        return { supported: false };
+      }
+      if (res.sql) {
+        parts.push(res.sql);
+      }
+    }
+    if (parts.length === 0) {
+      return { supported: true };
+    }
+    const conj = node.properties?.conjunction?.toUpperCase() === 'OR' ? 'OR' : 'AND';
+    let expr = parts.length > 1 ? `(${parts.join(` ${conj} `)})` : parts[0];
+    if (node.properties?.not) {
+      expr = parts.length > 1 ? `NOT ${expr}` : `NOT (${expr})`;
+    }
+    return { sql: expr, supported: true };
+  }
+  return { supported: false };
+}
+
+/**
+ * Format a react-awesome-query-builder JsonTree into Oracle SQL with proper
+ * double-quoted identifiers (for mixed-case/special-char columns) and Oracle single-quote escaping.
+ */
+export function formatWhereJsonTree(tree: unknown): string | undefined {
+  if (!tree || typeof tree !== 'object') {
+    return undefined;
+  }
+  const res = formatWhereNode(tree as WhereNode);
+  if (!res.supported || !res.sql) {
+    return undefined;
+  }
+  // Strip redundant outermost parentheses when there is no leading NOT.
+  if (res.sql.startsWith('(') && res.sql.endsWith(')')) {
+    let depth = 0;
+    let wrapsWhole = true;
+    for (let i = 0; i < res.sql.length; i++) {
+      const ch = res.sql[i];
+      if (ch === "'" || ch === '"') {
+        i++;
+        while (i < res.sql.length) {
+          if (res.sql[i] === ch) {
+            if (res.sql[i + 1] === ch) {
+              i += 2;
+              continue;
+            }
+            break;
+          }
+          i++;
+        }
+        continue;
+      }
+      if (ch === '(') {
+        depth++;
+      } else if (ch === ')') {
+        depth--;
+        if (depth === 0 && i < res.sql.length - 1) {
+          wrapsWhole = false;
+          break;
+        }
+      }
+    }
+    if (wrapsWhole) {
+      return res.sql.slice(1, -1);
+    }
+  }
+  return res.sql;
+}
+
+/**
+ * Double-quote unquoted mixed-case or underscore-leading column identifiers in a raw WHERE string,
+ * while preserving plain upper-case identifiers, SQL keywords, function calls, literals, comments,
+ * already-quoted identifiers, macros and Grafana template variables.
+ */
+export function quoteWhereStringIdentifiers(where: string): string {
+  let out = '';
+  let i = 0;
+  while (i < where.length) {
+    const ch = where[i];
+    // Oracle q-quoted string literal: q'[...]'
+    if (i + 2 < where.length && (ch === 'q' || ch === 'Q') && where[i + 1] === "'") {
+      const delim = where[i + 2];
+      const closeMap: Record<string, string> = { '[': ']', '{': '}', '(': ')', '<': '>' };
+      const endDelim = `${closeMap[delim] ?? delim}'`;
+      const endIdx = where.indexOf(endDelim, i + 3);
+      if (endIdx >= 0) {
+        out += where.slice(i, endIdx + 2);
+        i = endIdx + 2;
+        continue;
+      }
+    }
+    // Single-quoted literal or double-quoted identifier
+    if (ch === "'" || ch === '"') {
+      const start = i;
+      i++;
+      while (i < where.length) {
+        if (where[i] === ch) {
+          i++;
+          if (where[i] === ch) {
+            i++;
+            continue;
+          }
+          break;
+        }
+        i++;
+      }
+      out += where.slice(start, i);
+      continue;
+    }
+    // Line comment
+    if (ch === '-' && where[i + 1] === '-') {
+      const nl = where.indexOf('\n', i);
+      if (nl < 0) {
+        out += where.slice(i);
+        break;
+      }
+      out += where.slice(i, nl + 1);
+      i = nl + 1;
+      continue;
+    }
+    // Block comment
+    if (ch === '/' && where[i + 1] === '*') {
+      const end = where.indexOf('*/', i + 2);
+      if (end < 0) {
+        out += where.slice(i);
+        break;
+      }
+      out += where.slice(i, end + 2);
+      i = end + 2;
+      continue;
+    }
+    // Grafana macro ($__...) or variable ($var / ${var})
+    if (ch === '$') {
+      const start = i;
+      i++;
+      if (where[i] === '{') {
+        const close = where.indexOf('}', i + 1);
+        i = close >= 0 ? close + 1 : where.length;
+      } else {
+        while (i < where.length && /[A-Za-z0-9_]/.test(where[i])) {
+          i++;
+        }
+      }
+      out += where.slice(start, i);
+      continue;
+    }
+    // Identifier token
+    if (/[A-Za-z_]/.test(ch)) {
+      const start = i;
+      i++;
+      while (i < where.length && /[A-Za-z0-9_$#]/.test(where[i])) {
+        i++;
+      }
+      const token = where.slice(start, i);
+      let lookahead = i;
+      while (lookahead < where.length && /\s/.test(where[lookahead])) {
+        lookahead++;
+      }
+      const isFunctionCall = where[lookahead] === '(';
+      if (isFunctionCall || SQL_WHERE_KEYWORDS.has(token.toUpperCase()) || PLAIN_UPPER_IDENT.test(token)) {
+        out += token;
+      } else {
+        out += quoteIdentifier(token);
+      }
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/** True when a RAQB JsonTree contains at least one rule node. */
+export function whereTreeHasRules(node: unknown): boolean {
+  if (!node || typeof node !== 'object') {
+    return false;
+  }
+  const n = node as WhereNode;
+  if (n.type === 'rule') {
+    return true;
+  }
+  const children = n.children1 ? Object.values(n.children1) : [];
+  return children.some((c) => whereTreeHasRules(c));
+}
+
 /**
  * Build Oracle SQL from the visual builder model.
  * Row limiting uses `FETCH FIRST n ROWS ONLY` on Oracle 12c+, otherwise a ROWNUM wrapper
@@ -97,8 +477,21 @@ export function toOracleRawSql(query: Pick<SQLQuery, 'sql' | 'dataset' | 'table'
   if (table) {
     q += ` FROM ${qualifiedTable(table, dataset)}`;
   }
-  if (sql.whereString) {
-    q += ` WHERE ${sql.whereString}`;
+  let whereClause: string | undefined;
+  if (sql.whereJsonTree && typeof sql.whereJsonTree === 'object') {
+    // Never fall back to RAQB's whereString when a tree exists: it uses MySQL-style \' escaping,
+    // which Oracle does not honour (SQL injection). Fail closed on unsupported operators.
+    whereClause = formatWhereJsonTree(sql.whereJsonTree);
+    if (whereClause === undefined && whereTreeHasRules(sql.whereJsonTree)) {
+      whereClause = '1 = 0 /* unsupported filter operator */';
+    }
+  } else if (sql.whereString) {
+    // Legacy saved queries without a tree only. UNSAFE for untrusted values (MySQL escaping);
+    // kept for backward compatibility of previously saved dashboards.
+    whereClause = quoteWhereStringIdentifiers(sql.whereString);
+  }
+  if (whereClause) {
+    q += ` WHERE ${whereClause}`;
   }
   const groupBy = (sql.groupBy ?? []).map((g) => g.property.name).filter((n): n is string => !!n);
   if (groupBy.length) {
@@ -106,17 +499,20 @@ export function toOracleRawSql(query: Pick<SQLQuery, 'sql' | 'dataset' | 'table'
   }
   if (sql.orderBy?.property.name) {
     q += ` ORDER BY ${quoteColumn(sql.orderBy.property.name)}`;
-    if (sql.orderByDirection) {
-      q += ` ${sql.orderByDirection}`;
+    const dir = sql.orderByDirection?.toUpperCase();
+    if (dir === 'ASC' || dir === 'DESC') {
+      q += ` ${dir}`;
     }
   }
   const limit = sql.limit;
-  if (limit !== undefined && limit !== null && limit >= 0) {
+  if (limit !== undefined && limit !== null) {
     const n = Math.floor(Number(limit));
-    if (majorVersion !== undefined && majorVersion >= 12) {
-      q += ` FETCH FIRST ${n} ROWS ONLY`;
-    } else {
-      q = `SELECT * FROM (${q}) WHERE ROWNUM <= ${n}`;
+    if (Number.isFinite(n) && n >= 0) {
+      if (majorVersion !== undefined && majorVersion >= 12) {
+        q += ` FETCH FIRST ${n} ROWS ONLY`;
+      } else {
+        q = `SELECT * FROM (${q}) WHERE ROWNUM <= ${n}`;
+      }
     }
   }
   return q;

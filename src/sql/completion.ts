@@ -9,7 +9,7 @@ import {
   TableIdentifier,
 } from '@grafana/plugin-ui';
 
-import { quoteIdentifier } from './oracle';
+import { quoteIdentifierIfNeeded } from './oracle';
 
 export const ORACLE_FUNCTIONS: Array<{ id: string; name: string; description?: string }> = [
   // aggregates
@@ -177,8 +177,7 @@ export function parseTableName(token: LinkedToken | null | undefined): TableIden
   return { table: first !== undefined ? unquote(first) : undefined };
 }
 
-const needsQuote = (n: string) => !/^[A-Z][A-Z0-9_$#]*$/.test(n);
-const completionName = (n: string) => (needsQuote(n) ? quoteIdentifier(n) : n);
+const completionName = (n: string) => quoteIdentifierIfNeeded(n);
 
 export function getOracleCompletionProvider(src: CompletionSource): LanguageCompletionProvider {
   return (monaco, language) => ({

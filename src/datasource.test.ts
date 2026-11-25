@@ -93,6 +93,26 @@ describe('CrimsonGateDataSource', () => {
     ds.majorVersion = 19;
     expect(db.toRawSql!(query)).toBe('SELECT * FROM "HR"."EMP" FETCH FIRST 10 ROWS ONLY');
   });
+
+  it('quotes mixed-case and special-char column values in db.fields while keeping labels readable', async () => {
+    const spy = jest.spyOn(ds, 'fetchColumns').mockResolvedValue([
+      { name: 'STATUS', type: 'VARCHAR2' },
+      { name: 'MixedCol', type: 'VARCHAR2' },
+      { name: 'Order Total', type: 'NUMBER' },
+      { name: 'My"Col', type: 'VARCHAR2' },
+    ]);
+    try {
+      const fields = await ds.getDB().fields({ refId: 'A', dataset: 'SALES', table: 'ORDERS' });
+      expect(fields).toEqual([
+        { label: 'STATUS', value: 'STATUS', type: 'VARCHAR2', raqbFieldType: 'text' },
+        { label: 'MixedCol', value: '"MixedCol"', type: 'VARCHAR2', raqbFieldType: 'text' },
+        { label: 'Order Total', value: '"Order Total"', type: 'NUMBER', raqbFieldType: 'number' },
+        { label: 'My"Col', value: '"My""Col"', type: 'VARCHAR2', raqbFieldType: 'text' },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 describe('helpers', () => {

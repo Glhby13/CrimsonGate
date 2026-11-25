@@ -2,6 +2,7 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -50,10 +52,52 @@ func (d *Datasource) Dispose() {
 	}
 }
 
+type queryFormat string
+
+const (
+	queryFormatTable      queryFormat = "table"
+	queryFormatTimeSeries queryFormat = "time_series"
+)
+
+// UnmarshalJSON accepts backend string formats ("table", "time_series", "") as well as
+// @grafana/plugin-ui numeric QueryFormat values (0 = Timeseries, 1 = Table).
+func (f *queryFormat) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if bytes.Equal(b, []byte("null")) {
+		*f = ""
+		return nil
+	}
+	if len(b) > 0 && b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*f = queryFormat(s)
+		return nil
+	}
+	var num float64
+	if err := json.Unmarshal(b, &num); err != nil {
+		return err
+	}
+	if n, err := strconv.ParseInt(string(b), 10, 64); err == nil {
+		switch n {
+		case 0:
+			*f = queryFormatTimeSeries
+		case 1:
+			*f = queryFormatTable
+		default:
+			*f = queryFormat(b)
+		}
+		return nil
+	}
+	*f = queryFormat(b)
+	return nil
+}
+
 type queryModel struct {
-	RawSQL string `json:"rawSql"`
-	Format string `json:"format"`
-	Hide   bool   `json:"hide"`
+	RawSQL string      `json:"rawSql"`
+	Format queryFormat `json:"format"`
+	Hide   bool        `json:"hide"`
 }
 
 func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
@@ -74,7 +118,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 	if m.Hide || strings.TrimSpace(m.RawSQL) == "" {
 		return backend.DataResponse{}
 	}
-	if m.Format != "" && m.Format != "table" && m.Format != "time_series" {
+	if m.Format != "" && m.Format != queryFormatTable && m.Format != queryFormatTimeSeries {
 		return backend.ErrDataResponse(backend.StatusBadRequest, "format must be table or time_series")
 	}
 	var fillStep time.Duration
@@ -93,7 +137,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 	if err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, safeError(err))
 	}
-	if m.Format == "time_series" && len(frame.Fields) > 0 {
+	if m.Format == queryFormatTimeSeries && len(frame.Fields) > 0 {
 		// Epoch grouping and user-supplied epoch time columns are seconds since UTC epoch.
 		for i, f := range frame.Fields {
 			if strings.EqualFold(f.Name, "time") && f.Type() != data.FieldTypeNullableTime {

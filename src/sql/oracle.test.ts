@@ -1,14 +1,18 @@
 import { QueryFormat, SQLExpression } from '@grafana/plugin-ui';
 
 import {
+  formatWhereJsonTree,
   parseMajorVersion,
   qualifiedTable,
   quoteColumn,
   quoteIdentifier,
+  quoteIdentifierIfNeeded,
   quoteLiteral,
+  quoteWhereStringIdentifiers,
   toEditorFormat,
   toOracleRawSql,
   toWireFormat,
+  whereTreeHasRules,
 } from './oracle';
 import { parseTableName } from './completion';
 
@@ -112,5 +116,280 @@ describe('toOracleRawSql', () => {
   it('returns empty SQL without columns', () => {
     expect(toOracleRawSql({ sql: { columns: [] }, table: 'EMP' }, 19)).toBe('');
     expect(toOracleRawSql({ table: 'EMP' }, 19)).toBe('');
+  });
+
+  it('quotes mixed-case and special-char identifiers from whereJsonTree and escapes Oracle values safely', () => {
+    const whereJsonTree = {
+      id: 'root',
+      type: 'group',
+      properties: { conjunction: 'AND' },
+      children1: {
+        r1: {
+          type: 'rule',
+          properties: {
+            field: 'MixedCol',
+            operator: 'equal',
+            value: ["O'Brien"],
+            valueSrc: ['value'],
+            valueType: ['text'],
+          },
+        },
+        r2: {
+          type: 'rule',
+          properties: {
+            field: 'Order Total',
+            operator: 'greater_or_equal',
+            value: [100],
+            valueSrc: ['value'],
+            valueType: ['number'],
+          },
+        },
+        r3: {
+          type: 'rule',
+          properties: {
+            field: 'My"Col',
+            operator: 'like',
+            value: ["' OR 1=1 --"],
+            valueSrc: ['value'],
+            valueType: ['text'],
+          },
+        },
+        r4: {
+          type: 'rule',
+          properties: {
+            field: 'STATUS',
+            operator: 'select_any_in',
+            value: ["OPEN,O'Brien"],
+            valueSrc: ['value'],
+            valueType: ['text'],
+          },
+        },
+      },
+    };
+    expect(
+      toOracleRawSql(
+        {
+          dataset: 'My"Schema',
+          table: 'Mixed Table',
+          sql: {
+            columns: [col('"Order Total"'), col('MixedCol')],
+            whereJsonTree,
+            whereString: "MixedCol = 'O\\'Brien'",
+          } as unknown as SQLExpression,
+        },
+        19
+      )
+    ).toBe(
+      `SELECT "Order Total", "MixedCol" FROM "My""Schema"."Mixed Table" WHERE "MixedCol" = 'O''Brien' AND "Order Total" >= 100 AND "My""Col" LIKE '%'' OR 1=1 --%' AND STATUS IN ('OPEN', 'O''Brien')`
+    );
+  });
+
+  it('quotes mixed-case identifiers in whereString fallback while keeping plain uppercase unquoted', () => {
+    expect(
+      toOracleRawSql(
+        {
+          dataset: 'SALES',
+          table: 'ORDERS',
+          sql: {
+            columns: [col('STATUS')],
+            whereString: "MixedCol = 'MixedVal' AND STATUS = 'OPEN' AND LOWER(lower_col) LIKE '%x%'",
+          } as unknown as SQLExpression,
+        },
+        19
+      )
+    ).toBe(
+      `SELECT "STATUS" FROM "SALES"."ORDERS" WHERE "MixedCol" = 'MixedVal' AND STATUS = 'OPEN' AND LOWER("lower_col") LIKE '%x%'`
+    );
+  });
+});
+
+describe('quoteIdentifierIfNeeded', () => {
+  it.each([
+    ['STATUS', 'STATUS'],
+    ['COL_1$#', 'COL_1$#'],
+    ['MixedCol', '"MixedCol"'],
+    ['lowercase', '"lowercase"'],
+    ['Order Total', '"Order Total"'],
+    ['My"Col', '"My""Col"'],
+    ['col-1', '"col-1"'],
+    ['a.b', '"a.b"'],
+    ['123COL', '"123COL"'],
+    ['_COL', '"_COL"'],
+    ['"Already"', '"Already"'],
+    ['"My""Col"', '"My""Col"'],
+    ['"Unclosed', '"""Unclosed"'],
+    ['"A"B"', '"""A""B"""'],
+    ['', ''],
+  ])('%s -> %s', (input, expected) => {
+    expect(quoteIdentifierIfNeeded(input)).toBe(expected);
+  });
+
+  it('escapes raw malformed leading quotes in qualifiedTable and quoteColumn', () => {
+    expect(qualifiedTable('"Bad"Tab', 'My"Sch')).toBe('"My""Sch"."""Bad""Tab"');
+    expect(quoteColumn('"Bad"Col')).toBe('"""Bad""Col"');
+  });
+});
+
+describe('formatWhereJsonTree', () => {
+  const rule = (
+    field: string,
+    operator: string,
+    value: unknown[] = [],
+    valueType: string[] = ['text'],
+    valueSrc: string[] = ['value']
+  ) => ({
+    id: 'g1',
+    type: 'group',
+    children1: {
+      r1: { type: 'rule', properties: { field, operator, value, valueType, valueSrc } },
+    },
+  });
+
+  it.each([
+    ['plain uppercase unquoted', rule('STATUS', 'equal', ['OPEN']), "STATUS = 'OPEN'"],
+    ['mixed-case quoted', rule('MixedCol', 'equal', ['val']), `"MixedCol" = 'val'`],
+    ['already-quoted not double-quoted', rule('"MixedCol"', 'equal', ['val']), `"MixedCol" = 'val'`],
+    ['space in column name', rule('Order Total', 'not_equal', [5], ['number']), `"Order Total" <> 5`],
+    ['embedded double quote', rule('My"Col', 'equal', ['x']), `"My""Col" = 'x'`],
+    [
+      'SQLi in text value uses Oracle quote doubling',
+      rule('MixedCol', 'equal', ["' OR 1=1 --"]),
+      `"MixedCol" = ''' OR 1=1 --'`,
+    ],
+    [
+      'SQLi in number value is quoted safely',
+      rule('Order Total', 'equal', ['1 OR 1=1'], ['number']),
+      `"Order Total" = '1 OR 1=1'`,
+    ],
+    ['starts_with escapes quotes', rule('MixedCol', 'starts_with', ["O'B"]), `"MixedCol" LIKE 'O''B%'`],
+    ['ends_with escapes quotes', rule('MixedCol', 'ends_with', ["'end"]), `"MixedCol" LIKE '%''end'`],
+    ['not_like escapes quotes', rule('MixedCol', 'not_like', ["a'b"]), `"MixedCol" NOT LIKE '%a''b%'`],
+    [
+      'between numbers',
+      rule('col-1', 'between', [1, 10], ['number', 'number'], ['value', 'value']),
+      `"col-1" BETWEEN 1 AND 10`,
+    ],
+    [
+      'not_between strings',
+      rule('a.b', 'not_between', ['a', "b'c"], ['text', 'text'], ['value', 'value']),
+      `"a.b" NOT BETWEEN 'a' AND 'b''c'`,
+    ],
+    ['is_null', rule('MixedCol', 'is_null', [], [], []), `"MixedCol" IS NULL`],
+    ['is_not_null', rule('MixedCol', 'is_not_null', [], [], []), `"MixedCol" IS NOT NULL`],
+    ['is_empty maps to Oracle IS NULL', rule('MixedCol', 'is_empty', [], [], []), `"MixedCol" IS NULL`],
+    ['is_not_empty maps to Oracle IS NOT NULL', rule('MixedCol', 'is_not_empty', [], [], []), `"MixedCol" IS NOT NULL`],
+    [
+      'select_not_any_in array',
+      rule('MixedCol', 'select_not_any_in', [['a', "b'c"]]),
+      `"MixedCol" NOT IN ('a', 'b''c')`,
+    ],
+    [
+      'field comparison quotes both sides',
+      rule('MixedCol', 'equal', ['Other Col'], ['text'], ['field']),
+      `"MixedCol" = "Other Col"`,
+    ],
+  ])('%s', (_label, tree, expected) => {
+    expect(formatWhereJsonTree(tree)).toBe(expected);
+  });
+
+  it('supports NOT groups and nested OR/AND groups', () => {
+    const tree = {
+      id: 'root',
+      type: 'group',
+      properties: { conjunction: 'OR', not: true },
+      children1: [
+        {
+          type: 'rule',
+          properties: { field: 'MixedCol', operator: 'equal', value: ['a'], valueType: ['text'], valueSrc: ['value'] },
+        },
+        {
+          type: 'rule',
+          properties: { field: 'STATUS', operator: 'equal', value: ['OPEN'], valueType: ['text'], valueSrc: ['value'] },
+        },
+      ],
+    };
+    expect(formatWhereJsonTree(tree)).toBe(`NOT ("MixedCol" = 'a' OR STATUS = 'OPEN')`);
+  });
+
+  it('returns undefined on empty tree or unsupported operator', () => {
+    expect(formatWhereJsonTree({ id: 'root', type: 'group', children1: {} })).toBeUndefined();
+    expect(formatWhereJsonTree(rule('STATUS', 'proximity', ['a', 'b']))).toBeUndefined();
+  });
+});
+
+describe('quoteWhereStringIdentifiers', () => {
+  it.each([
+    ["STATUS = 'OPEN'", "STATUS = 'OPEN'"],
+    ["MixedCol = 'OPEN'", `"MixedCol" = 'OPEN'`],
+    ["MixedCol = 'MixedVal' AND lower_col > 5", `"MixedCol" = 'MixedVal' AND "lower_col" > 5`],
+    [`"Order Total" = 10 AND "My""Col" = 'x'`, `"Order Total" = 10 AND "My""Col" = 'x'`],
+    ["LOWER(MixedCol) LIKE '%foo%' AND STATUS IS NOT NULL", `LOWER("MixedCol") LIKE '%foo%' AND STATUS IS NOT NULL`],
+    [
+      "$__timeFilter(TS) AND MixedCol = '$var' AND otherCol = ${other}",
+      `$__timeFilter(TS) AND "MixedCol" = '$var' AND "otherCol" = \${other}`,
+    ],
+    [
+      "STATUS = 'a'' OR MixedCol = 1' -- MixedCol comment\nAND _col = 2",
+      `STATUS = 'a'' OR MixedCol = 1' -- MixedCol comment\nAND "_col" = 2`,
+    ],
+  ])('%s', (input, expected) => {
+    expect(quoteWhereStringIdentifiers(input)).toBe(expected);
+  });
+});
+
+describe('toOracleRawSql fail-closed filters', () => {
+  const tree = {
+    id: 'g',
+    type: 'group',
+    children1: [
+      {
+        type: 'rule',
+        properties: {
+          field: 'NAME',
+          operator: 'equal',
+          value: ["x' OR 1=1 --"],
+          valueType: ['text'],
+          valueSrc: ['value'],
+        },
+      },
+      {
+        type: 'rule',
+        properties: {
+          field: 'NAME',
+          operator: 'proximity',
+          value: ['a', 'b'],
+          valueType: ['text'],
+          valueSrc: ['value'],
+        },
+      },
+    ],
+  };
+  it('never uses RAQB whereString when an unsupported operator is present', () => {
+    const sql = toOracleRawSql({
+      table: 'T',
+      sql: {
+        columns: [col('NAME')],
+        whereJsonTree: tree,
+        whereString: "(NAME = 'x\\' OR 1=1 --' AND CONTAINS(NAME, 'NEAR((a, b), 2)'))",
+      },
+    } as any);
+    expect(sql).not.toContain("\\'");
+    expect(sql).not.toContain('OR 1=1');
+    expect(sql).toContain('WHERE 1 = 0');
+  });
+  it('empty tree yields no WHERE and ignores whereString', () => {
+    const sql = toOracleRawSql({
+      table: 'T',
+      sql: {
+        columns: [col('NAME')],
+        whereJsonTree: { id: 'g', type: 'group', children1: {} },
+        whereString: "X = 'y'",
+      },
+    } as any);
+    expect(sql).not.toContain('WHERE');
+  });
+  it('whereTreeHasRules', () => {
+    expect(whereTreeHasRules(tree)).toBe(true);
+    expect(whereTreeHasRules({ type: 'group', children1: {} })).toBe(false);
   });
 });

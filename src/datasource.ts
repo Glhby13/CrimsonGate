@@ -30,7 +30,13 @@ import {
 import { lastValueFrom, map, Observable } from 'rxjs';
 
 import { getOracleCompletionProvider, ORACLE_FUNCTIONS } from './sql/completion';
-import { parseMajorVersion, quoteLiteral, toOracleRawSql, toWireFormat } from './sql/oracle';
+import {
+  parseMajorVersion,
+  quoteIdentifierIfNeeded,
+  quoteLiteral,
+  toOracleRawSql,
+  toWireFormat,
+} from './sql/oracle';
 import { ColumnInfo, OracleOptions, OracleQuery } from './types';
 import { OracleVariableSupport } from './variables';
 
@@ -159,7 +165,7 @@ export class CrimsonGateDataSource extends SqlDatasource {
         const cols = await this.fetchColumns(query.dataset, query.table);
         return cols.map((c) => ({
           label: c.name,
-          value: c.name,
+          value: quoteIdentifierIfNeeded(c.name),
           type: c.type,
           raqbFieldType: oracleTypeToRaqb(c.type),
         }));
@@ -169,9 +175,9 @@ export class CrimsonGateDataSource extends SqlDatasource {
       dsID: () => this.id,
       lookup: async (path?: string) => {
         if (!path) {
-          return (await this.fetchSchemas()).map((s) => ({ name: s, completion: s }));
+          return (await this.fetchSchemas()).map((s) => ({ name: s, completion: quoteIdentifierIfNeeded(s) }));
         }
-        return (await this.fetchTables(path)).map((t) => ({ name: t, completion: t }));
+        return (await this.fetchTables(path)).map((t) => ({ name: t, completion: quoteIdentifierIfNeeded(t) }));
       },
       getSqlCompletionProvider: () =>
         getOracleCompletionProvider({
