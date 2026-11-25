@@ -607,7 +607,7 @@ func (par *ParameterInfo) decodePrimValue(conn *Connection, temporaryLobs *[][]b
 	case OCIClobLocator, OCIBlobLocator:
 		var locator []byte
 		if !udt {
-			locator, err = session.GetClr()
+			locator, err = session.GetClrStrict(network.MaxLobLocatorBytes)
 		} else {
 			locator = par.BValue
 		}
@@ -630,7 +630,7 @@ func (par *ParameterInfo) decodePrimValue(conn *Connection, temporaryLobs *[][]b
 	case VECTOR:
 		var locator []byte
 		if !udt {
-			locator, err = session.GetClr()
+			locator, err = session.GetClrStrict(network.MaxLobLocatorBytes)
 		} else {
 			locator = par.BValue
 		}
@@ -652,7 +652,7 @@ func (par *ParameterInfo) decodePrimValue(conn *Connection, temporaryLobs *[][]b
 	case OCIFileLocator:
 		var locator []byte
 		if !udt {
-			locator, err = session.GetClr()
+			locator, err = session.GetClrStrict(network.MaxLobLocatorBytes)
 		} else {
 			locator = par.BValue
 		}
@@ -661,15 +661,12 @@ func (par *ParameterInfo) decodePrimValue(conn *Connection, temporaryLobs *[][]b
 		}
 		var dirName, fileName string
 		if len(locator) > 16 {
-			index := 16
-			length := int(binary.BigEndian.Uint16(locator[index : index+2]))
-			index += 2
-			dirName = conn.sStrConv.Decode(locator[index : index+length])
-			index += length
-			length = int(binary.BigEndian.Uint16(locator[index : index+2]))
-			index += 2
-			fileName = conn.sStrConv.Decode(locator[index : index+length])
-			index += length
+			dirRaw, fileRaw, perr := parseBFileLocatorNames(locator)
+			if perr != nil {
+				return perr
+			}
+			dirName = conn.sStrConv.Decode(dirRaw)
+			fileName = conn.sStrConv.Decode(fileRaw)
 		}
 		f := BFile{
 			dirName:  dirName,
@@ -720,7 +717,7 @@ func (par *ParameterInfo) decodeColumnValue(connection *Connection, temporaryLob
 			return err
 		}
 		if maxSize > 0 {
-			size, err := session.GetInt(8, true, true)
+			size, err := session.GetInt64(8, true, true)
 			if err != nil {
 				return err
 			}
@@ -782,7 +779,7 @@ func (par *ParameterInfo) decodeColumnValue(connection *Connection, temporaryLob
 			} else {
 				par.oPrimValue = par.BValue
 			}
-			locator, err := session.GetClr()
+			locator, err := session.GetClrStrict(network.MaxLobLocatorBytes)
 			if err != nil {
 				return err
 			}
@@ -797,7 +794,7 @@ func (par *ParameterInfo) decodeColumnValue(connection *Connection, temporaryLob
 							*temporaryLobs = append(*temporaryLobs, locator)
 						}
 					}
-				} else if size > len(par.BValue) && len(locator) > 0 {
+				} else if size > int64(len(par.BValue)) && len(locator) > 0 {
 					lob := Lob{
 						sourceLocator: locator,
 						sourceLen:     len(locator),
@@ -818,4 +815,32 @@ func (par *ParameterInfo) decodeColumnValue(connection *Connection, temporaryLob
 	}
 	// par.Value, err = par.decodeValue(connection, udt)
 	return par.decodePrimValue(connection, temporaryLobs, udt)
+}
+
+// parseBFileLocatorNames extracts the directory and file name bytes from a
+// BFILE locator (offset 16: u16 dirLen, dir, u16 fileLen, file). Every length
+// prefix and range is validated against len(locator); malformed locators wrap
+// driver.ErrBadConn so database/sql discards the connection.
+func parseBFileLocatorNames(locator []byte) (dir, file []byte, err error) {
+	index := 16
+	readPart := func() ([]byte, error) {
+		if index+2 > len(locator) {
+			return nil, fmt.Errorf("malformed BFILE locator: truncated length at %d of %d: %w", index, len(locator), driver.ErrBadConn)
+		}
+		length := int(binary.BigEndian.Uint16(locator[index : index+2]))
+		index += 2
+		if index+length > len(locator) {
+			return nil, fmt.Errorf("malformed BFILE locator: name length %d exceeds %d remaining bytes: %w", length, len(locator)-index, driver.ErrBadConn)
+		}
+		part := locator[index : index+length]
+		index += length
+		return part, nil
+	}
+	if dir, err = readPart(); err != nil {
+		return nil, nil, err
+	}
+	if file, err = readPart(); err != nil {
+		return nil, nil, err
+	}
+	return dir, file, nil
 }

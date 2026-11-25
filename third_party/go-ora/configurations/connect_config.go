@@ -240,9 +240,11 @@ func ParseConfig(dsn string) (*ConnectionConfig, error) {
 		case "DBA PRIVILEGE":
 			config.DBAPrivilege = DBAPrivilegeFromString(val[0])
 		case "MAX JSON BYTES":
-			if v, parseErr := strconv.ParseInt(strings.TrimSpace(val[0]), 10, 64); parseErr == nil && v > 0 {
-				config.MaxJsonBytes = v
+			v, parseErr := strconv.ParseInt(strings.TrimSpace(val[0]), 10, 64)
+			if parseErr != nil || v < 0 {
+				return nil, errors.New("MAX JSON BYTES value must be a non-negative integer")
 			}
+			config.MaxJsonBytes = v
 		case "TIMEOUT":
 			fallthrough
 		case "READ TIMEOUT":

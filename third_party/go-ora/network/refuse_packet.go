@@ -31,11 +31,12 @@ func newRefusePacketFromData(packetData []byte) *RefusePacket {
 	if len(packetData) < 12 {
 		return nil
 	}
-	dataLen := binary.BigEndian.Uint16(packetData[10:])
-	var message string
-	if uint16(len(packetData)) >= 12+dataLen {
-		message = string(packetData[12 : 12+dataLen])
+	// int arithmetic: uint16 12+dataLen can wrap and bypass the bounds check.
+	dataLen := int(binary.BigEndian.Uint16(packetData[10:]))
+	if 12+dataLen > len(packetData) {
+		return nil
 	}
+	message := string(packetData[12 : 12+dataLen])
 
 	return &RefusePacket{
 		Packet: Packet{

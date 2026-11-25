@@ -633,13 +633,15 @@ func (conn *Connection) Close() (err error) {
 	tracer.Print("Close")
 	// var err error = nil
 	if conn.session != nil {
-		err = conn.Logoff()
-		if err != nil {
-			tracer.Print("Logoff with error: ", err)
-		}
-		err = conn.session.WriteFinalPacket()
-		if err != nil {
-			tracer.Print("Write Final Packet With Error: ", err)
+		if !conn.bad {
+			err = conn.Logoff()
+			if err != nil {
+				tracer.Print("Logoff with error: ", err)
+			}
+			err = conn.session.WriteFinalPacket()
+			if err != nil {
+				tracer.Print("Write Final Packet With Error: ", err)
+			}
 		}
 		conn.session.Disconnect()
 		conn.session = nil
@@ -1254,6 +1256,9 @@ func (conn *Connection) readMsg(msgCode uint8) error {
 			return err
 		}
 		size, err = session.GetInt(2, true, true)
+		if err != nil {
+			return err
+		}
 		for x := 0; x < size; x++ {
 			_, val, num, err := session.GetKeyVal()
 			if err != nil {
@@ -1340,7 +1345,7 @@ func (conn *Connection) readMsg(msgCode uint8) error {
 			return err
 		}
 	default:
-		return errors.New(fmt.Sprintf("TTC error: received code %d during response reading", msgCode))
+		return fmt.Errorf("TTC error: received code %d during response reading: %w", msgCode, driver.ErrBadConn)
 	}
 	return nil
 	// cancel loop if = 4 or 9

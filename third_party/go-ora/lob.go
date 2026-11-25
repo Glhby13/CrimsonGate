@@ -115,6 +115,9 @@ func (lob *Lob) getDataWithOffsetSize(ctx context.Context, offset, count int64) 
 	}
 	err = lob.read()
 	if err != nil {
+		if isBadConn(err) {
+			lob.connection.setBad()
+		}
 		return
 	}
 	data = lob.data.Bytes()
@@ -123,7 +126,11 @@ func (lob *Lob) getDataWithOffsetSize(ctx context.Context, offset, count int64) 
 
 // getData return lob data
 func (lob *Lob) getData() (data []byte, err error) {
-	return lob.getDataWithOffsetSize(context.Background(), 0, lob.maxReadBytes)
+	count := lob.maxReadBytes
+	if count < 0 {
+		count = 0
+	}
+	return lob.getDataWithOffsetSize(context.Background(), 0, count)
 }
 
 func (lob *Lob) putData(data []byte) error {

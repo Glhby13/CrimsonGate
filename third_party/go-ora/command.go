@@ -853,6 +853,9 @@ func (stmt *defaultStmt) read(resultSet *ResultSet) (err error) {
 				return err
 			}
 			size, err = session.GetInt(2, true, true)
+			if err != nil {
+				return err
+			}
 			for x := 0; x < size; x++ {
 				_, val, num, err := session.GetKeyVal()
 				if err != nil {
@@ -934,8 +937,14 @@ func (stmt *defaultStmt) read(resultSet *ResultSet) (err error) {
 			if err != nil {
 				return err
 			}
+			if resultSet.columnCount < 0 {
+				return fmt.Errorf("invalid column count %d: %w", resultSet.columnCount, driver.ErrBadConn)
+			}
 			if resultSet.columnCount > 0 {
 				_, err = session.GetByte() // session.GetInt(1, false, false)
+				if err != nil {
+					return err
+				}
 			}
 			stmt.columns = make([]ParameterInfo, resultSet.columnCount)
 			for x := 0; x < resultSet.columnCount; x++ {
@@ -951,16 +960,34 @@ func (stmt *defaultStmt) read(resultSet *ResultSet) (err error) {
 				}
 			}
 			_, err = session.GetDlc()
+			if err != nil {
+				return err
+			}
 			if session.TTCVersion >= 3 {
 				_, err = session.GetInt(4, true, true)
+				if err != nil {
+					return err
+				}
 				_, err = session.GetInt(4, true, true)
+				if err != nil {
+					return err
+				}
 			}
 			if session.TTCVersion >= 4 {
 				_, err = session.GetInt(4, true, true)
+				if err != nil {
+					return err
+				}
 				_, err = session.GetInt(4, true, true)
+				if err != nil {
+					return err
+				}
 			}
 			if session.TTCVersion >= 5 {
 				_, err = session.GetDlc()
+				if err != nil {
+					return err
+				}
 			}
 		case 19:
 			session.ResetBuffer()
@@ -1214,7 +1241,7 @@ func (stmt *defaultStmt) calculateParameterValue(param *ParameterInfo) error {
 
 // Close stmt cursor in the server
 func (stmt *defaultStmt) Close() error {
-	if stmt.connection.State != Opened {
+	if stmt.connection.State != Opened || stmt.connection.bad {
 		stmt.connection.setBad()
 		return driver.ErrBadConn
 	}

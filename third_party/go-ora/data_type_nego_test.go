@@ -2,12 +2,22 @@ package go_ora
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sijms/go-ora/v2/configurations"
+	"github.com/sijms/go-ora/v2/converters"
 	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v2/trace"
 )
 
 func TestBuildTypeNegoAdvertisesLongPassword(t *testing.T) {
@@ -196,4 +206,350 @@ func TestGetClrLimitedMultiChunkDrainAndAlloc(t *testing.T) {
 	if err != nil || nextByte != sentinel {
 		t.Fatalf("post-zero-drain sentinel = 0x%02X err=%v, want 0x%02X", nextByte, err, sentinel)
 	}
+}
+
+func TestMaxJsonBytesRejectsInvalidConfigAndBadConnPropagation(t *testing.T) {
+	for _, bad := range []string{"-1", "abc", "9999999999999999999999"} {
+		if _, err := configurations.ParseConfig("oracle://u:p@localhost:1521/FREEPDB1?MAX+JSON+BYTES=" + bad); err == nil {
+			t.Fatalf("MAX JSON BYTES=%q should fail ParseConfig", bad)
+		}
+	}
+	zeroCfg, err := configurations.ParseConfig("oracle://u:p@localhost:1521/FREEPDB1?MAX+JSON+BYTES=0")
+	if err != nil || zeroCfg.MaxJsonBytes != 0 {
+		t.Fatalf("MAX JSON BYTES=0 got cfg=%+v err=%v", zeroCfg, err)
+	}
+
+	wrappedBad := fmt.Errorf("desync: %w", driver.ErrBadConn)
+	if !isBadConn(wrappedBad) {
+		t.Fatal("isBadConn must recognize wrapped driver.ErrBadConn")
+	}
+
+	// A truncated CLR mid-LOB read must surface driver.ErrBadConn and automatically
+	// mark the connection bad inside Lob.getDataWithOffsetSize (without manual setBad).
+	conn, closeServer := newPipeConnectionForTest(t, nil, func(server net.Conn) {
+		defer func() { _ = server.Close() }()
+		buf := make([]byte, 4096)
+		_, _ = server.Read(buf)
+		// TTC msg 14 (LOB data) + chunked CLR declaring 0x7fffffff bytes with only 1 byte.
+		payload := []byte{14, 0xFE, 0x04, 0x7F, 0xFF, 0xFF, 0xFF, 'a'}
+		_, _ = server.Write(buildTNSDataPacket(payload))
+	})
+	defer closeServer()
+	conn.session.UseBigClrChunks = true
+	lob := &Lob{connection: conn, maxReadBytes: 64}
+	_, err = lob.getDataWithOffsetSize(context.Background(), 0, 64)
+	if !errors.Is(err, driver.ErrBadConn) {
+		t.Fatalf("lob.getDataWithOffsetSize truncated huge chunk err=%v, want driver.ErrBadConn", err)
+	}
+	if resetErr := conn.ResetSession(context.Background()); !errors.Is(resetErr, driver.ErrBadConn) {
+		t.Fatalf("ResetSession after bad LOB read = %v, want driver.ErrBadConn", resetErr)
+	}
+}
+
+func buildTNSDataPacket(payload []byte) []byte {
+	pktLen := uint32(10 + len(payload))
+	pkt := make([]byte, pktLen)
+	binary.BigEndian.PutUint32(pkt[0:4], pktLen)
+	pkt[4] = byte(network.DATA)
+	copy(pkt[10:], payload)
+	return pkt
+}
+
+func newPipeConnectionForTest(t *testing.T, cfg *configurations.ConnectionConfig, serve func(net.Conn)) (*Connection, func()) {
+	t.Helper()
+	if cfg == nil {
+		cfg = &configurations.ConnectionConfig{
+			SessionInfo: configurations.SessionInfo{
+				SessionDataUnitSize:   0xFFFF,
+				TransportDataUnitSize: 0xFFFF,
+			},
+			PrefetchRows: 25,
+			Lob:          configurations.INLINE,
+		}
+	}
+	server, client := net.Pipe()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		serve(server)
+	}()
+
+	sess := network.NewSessionWithConnForDebug(client, cfg)
+	strConv := converters.NewStringConverter(871)
+	sess.StrConv = strConv
+	conn := &Connection{
+		State:      Opened,
+		tracer:     trace.NilTracer(),
+		connOption: cfg,
+		session:    sess,
+		tcpNego: &TCPNego{
+			ServerCharset:  871,
+			ServernCharset: 871,
+		},
+		sStrConv: strConv,
+		nStrConv: strConv,
+	}
+	cleanup := func() {
+		_ = client.Close()
+		_ = server.Close()
+		wg.Wait()
+	}
+	return conn, cleanup
+}
+
+type fakePipeConnector struct {
+	t        *testing.T
+	connects int32
+	mu       sync.Mutex
+	conns    []*Connection
+	cleanups []func()
+	handler  func(connNum int, server net.Conn)
+}
+
+func (c *fakePipeConnector) Connect(_ context.Context) (driver.Conn, error) {
+	num := int(atomic.AddInt32(&c.connects, 1))
+	conn, cleanup := newPipeConnectionForTest(c.t, nil, func(server net.Conn) {
+		c.handler(num, server)
+	})
+	c.mu.Lock()
+	c.conns = append(c.conns, conn)
+	c.cleanups = append(c.cleanups, cleanup)
+	c.mu.Unlock()
+	return conn, nil
+}
+
+func (c *fakePipeConnector) Driver() driver.Driver { return NewDriver() }
+
+func (c *fakePipeConnector) cleanupAll() {
+	c.mu.Lock()
+	cleanups := append([]func(){}, c.cleanups...)
+	c.mu.Unlock()
+	for _, fn := range cleanups {
+		fn()
+	}
+}
+
+func TestProductionQueryAndRowsBadConnMarkingAndSQLPoolReplacement(t *testing.T) {
+	ctx := context.Background()
+
+	// 1) Production Connection.QueryContext receiving malformed compressed int width (> 8)
+	// must return driver.ErrBadConn and automatically mark the connection bad.
+	t.Run("querycontext-malformed-int-marks-bad", func(t *testing.T) {
+		conn, cleanup := newPipeConnectionForTest(t, nil, func(server net.Conn) {
+			defer func() { _ = server.Close() }()
+			buf := make([]byte, 4096)
+			_, _ = server.Read(buf)
+			// TTC msg 16 (describe): 0-byte prefix, then compressed int width 0x09 (> 8) for maxRowSize.
+			_, _ = server.Write(buildTNSDataPacket([]byte{16, 0, 0x09, 1, 2, 3}))
+		})
+		defer cleanup()
+
+		_, err := conn.QueryContext(ctx, "SELECT 1 FROM DUAL", nil)
+		if !errors.Is(err, driver.ErrBadConn) {
+			t.Fatalf("QueryContext err=%v, want driver.ErrBadConn", err)
+		}
+		if resetErr := conn.ResetSession(ctx); !errors.Is(resetErr, driver.ErrBadConn) {
+			t.Fatalf("ResetSession after malformed QueryContext = %v, want driver.ErrBadConn", resetErr)
+		}
+	})
+
+	// 2) Production Connection.QueryContext receiving an unknown TTC message code
+	// must return driver.ErrBadConn and mark the connection bad.
+	t.Run("querycontext-unknown-ttc-code-marks-bad", func(t *testing.T) {
+		conn, cleanup := newPipeConnectionForTest(t, nil, func(server net.Conn) {
+			defer func() { _ = server.Close() }()
+			buf := make([]byte, 4096)
+			_, _ = server.Read(buf)
+			_, _ = server.Write(buildTNSDataPacket([]byte{0xEE}))
+		})
+		defer cleanup()
+
+		_, err := conn.QueryContext(ctx, "SELECT 1 FROM DUAL", nil)
+		if !errors.Is(err, driver.ErrBadConn) {
+			t.Fatalf("QueryContext unknown TTC err=%v, want driver.ErrBadConn", err)
+		}
+		if resetErr := conn.ResetSession(ctx); !errors.Is(resetErr, driver.ErrBadConn) {
+			t.Fatalf("ResetSession after unknown TTC code = %v, want driver.ErrBadConn", resetErr)
+		}
+	})
+
+	// 3) Full database/sql pool test: conn #1 receives a malformed compressed int during QueryContext,
+	// marks itself bad, returns driver.ErrBadConn, and database/sql discards it and transparently
+	// replaces it with conn #2 which succeeds.
+	t.Run("database-sql-discards-and-replaces-bad-conn", func(t *testing.T) {
+		connector := &fakePipeConnector{
+			t: t,
+			handler: func(connNum int, server net.Conn) {
+				defer func() { _ = server.Close() }()
+				buf := make([]byte, 4096)
+				if _, err := server.Read(buf); err != nil {
+					return
+				}
+				if connNum == 1 {
+					// Malformed compressed int width (0x09 > 8) inside TTC describe message.
+					_, _ = server.Write(buildTNSDataPacket([]byte{16, 0, 0x09, 1, 2, 3}))
+					return
+				}
+				// Valid minimal TTC EndOfCall (msg 9) for healthy replacement conn (Query + Logoff).
+				for {
+					if _, err := server.Write(buildTNSDataPacket([]byte{9})); err != nil {
+						return
+					}
+					if _, err := server.Read(buf); err != nil {
+						return
+					}
+				}
+			},
+		}
+		defer connector.cleanupAll()
+
+		db := sql.OpenDB(connector)
+		defer func() { _ = db.Close() }()
+		db.SetMaxOpenConns(1)
+
+		rows, err := db.QueryContext(ctx, "SELECT 1 FROM DUAL")
+		if err != nil {
+			t.Fatalf("db.QueryContext expected recovery on replacement conn, got err=%v", err)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatalf("rows.Close err=%v", err)
+		}
+
+		if got := atomic.LoadInt32(&connector.connects); got != 2 {
+			t.Fatalf("connector.connects = %d, want 2 (conn1 discarded, conn2 opened)", got)
+		}
+		connector.mu.Lock()
+		conn1, conn2 := connector.conns[0], connector.conns[1]
+		connector.mu.Unlock()
+		if resetErr := conn1.ResetSession(ctx); !errors.Is(resetErr, driver.ErrBadConn) {
+			t.Fatalf("conn1.ResetSession = %v, want driver.ErrBadConn", resetErr)
+		}
+		if resetErr := conn2.ResetSession(ctx); resetErr != nil {
+			t.Fatalf("conn2.ResetSession = %v, want nil", resetErr)
+		}
+	})
+
+	// 4) Production Rows.Next -> stmt.fetch -> ParameterInfo.decodeColumnValue hitting
+	// malformed compressed int width (> 8) at LOB size decode must return driver.ErrBadConn
+	// and mark the connection bad.
+	t.Run("rows-next-decodeColumnValue-malformed-int-marks-bad", func(t *testing.T) {
+		conn, cleanup := newPipeConnectionForTest(t, nil, func(server net.Conn) {
+			defer func() { _ = server.Close() }()
+			buf := make([]byte, 4096)
+			_, _ = server.Read(buf)
+			// TTC msg 7 (row): INLINE OCIBlobLocator maxSize=1 (0x01,0x01), then malformed
+			// compressed int width 0x09 (> 8) when decoding 8-byte LOB size.
+			_, _ = server.Write(buildTNSDataPacket([]byte{7, 0x01, 0x01, 0x09, 1, 2, 3}))
+		})
+		defer cleanup()
+
+		stmt := NewStmt("SELECT j FROM t", conn)
+		stmt._hasMoreRows = true
+		stmt._hasBLOB = true
+		stmt.columns = []ParameterInfo{
+			{Name: "J", DataType: OCIBlobLocator, IsJson: true, getDataFromServer: true},
+		}
+		ds := &DataSet{}
+		rs := ds.currentResultSet()
+		rs.parent = stmt
+		rs.cols = &stmt.columns
+		rs.columnCount = 1
+
+		dest := make([]driver.Value, 1)
+		err := ds.Next(dest)
+		if !errors.Is(err, driver.ErrBadConn) {
+			t.Fatalf("DataSet.Next malformed LOB size err=%v, want driver.ErrBadConn", err)
+		}
+		if resetErr := conn.ResetSession(ctx); !errors.Is(resetErr, driver.ErrBadConn) {
+			t.Fatalf("ResetSession after malformed decodeColumnValue = %v, want driver.ErrBadConn", resetErr)
+		}
+	})
+
+	// 5) Production Rows.Next -> stmt.fetch -> ParameterInfo.decodeColumnValue receiving a
+	// multi-packet oversized JSON LOB locator (2 MiB across 64 TNS DATA packets > 64 KiB cap)
+	// must fail immediately with driver.ErrBadConn, stay memory-bounded, and mark the connection bad.
+	t.Run("rows-next-decodeColumnValue-multipacket-oversized-locator", func(t *testing.T) {
+		cfg := &configurations.ConnectionConfig{
+			SessionInfo: configurations.SessionInfo{
+				SessionDataUnitSize:   0xFFFF,
+				TransportDataUnitSize: 0xFFFF,
+			},
+			PrefetchRows: 25,
+			Lob:          configurations.INLINE,
+			MaxJsonBytes: 1024,
+		}
+		const (
+			numPackets = 64
+			chunkLen   = 32 * 1024
+		)
+		chunkPayload := bytes.Repeat([]byte("L"), chunkLen)
+		helper := network.NewSessionWithInputBufferForDebug(nil)
+		var lenPrefix bytes.Buffer
+		helper.WriteUint(&lenPrefix, uint32(chunkLen), 4, true, true)
+
+		// Pre-build packets so server writes do not add allocations during MemStats window.
+		var p1Body, midBody bytes.Buffer
+		p1Body.Write([]byte{7, 0x01, 0x01, 0x01, 0x64, 0x01, 0x64, 0x02, '{', '}', 0xFE})
+		p1Body.Write(lenPrefix.Bytes())
+		p1Body.Write(chunkPayload)
+		midBody.Write(lenPrefix.Bytes())
+		midBody.Write(chunkPayload)
+		p1 := buildTNSDataPacket(p1Body.Bytes())
+		midPkt := buildTNSDataPacket(midBody.Bytes())
+
+		var packetsSent int32
+		conn, cleanup := newPipeConnectionForTest(t, cfg, func(server net.Conn) {
+			defer func() { _ = server.Close() }()
+			buf := make([]byte, 4096)
+			if _, err := server.Read(buf); err != nil {
+				return
+			}
+			for i := 0; i < numPackets; i++ {
+				pkt := midPkt
+				if i == 0 {
+					pkt = p1
+				}
+				if _, err := server.Write(pkt); err != nil {
+					return
+				}
+				atomic.AddInt32(&packetsSent, 1)
+			}
+		})
+		defer cleanup()
+		conn.session.UseBigClrChunks = true
+
+		stmt := NewStmt("SELECT j FROM t", conn)
+		stmt._hasMoreRows = true
+		stmt._hasBLOB = true
+		stmt.columns = []ParameterInfo{
+			{Name: "J", DataType: OCIBlobLocator, IsJson: true, getDataFromServer: true},
+		}
+		ds := &DataSet{}
+		rs := ds.currentResultSet()
+		rs.parent = stmt
+		rs.cols = &stmt.columns
+		rs.columnCount = 1
+
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		dest := make([]driver.Value, 1)
+		err := ds.Next(dest)
+		runtime.ReadMemStats(&after)
+		cleanup()
+
+		if !errors.Is(err, driver.ErrBadConn) {
+			t.Fatalf("DataSet.Next oversized locator err=%v, want driver.ErrBadConn", err)
+		}
+		if resetErr := conn.ResetSession(ctx); !errors.Is(resetErr, driver.ErrBadConn) {
+			t.Fatalf("ResetSession after oversized locator = %v, want driver.ErrBadConn", resetErr)
+		}
+		if got := atomic.LoadInt32(&packetsSent); got >= 10 {
+			t.Fatalf("oversized locator consumed %d of %d packets, want fail-fast after 64 KiB", got, numPackets)
+		}
+		if delta := after.TotalAlloc - before.TotalAlloc; delta > 1024*1024 {
+			t.Fatalf("oversized locator allocated %d bytes for 2 MiB stream, want < 1 MiB", delta)
+		}
+	})
 }

@@ -252,6 +252,8 @@ func isBadConn(err error) bool {
 	var opError *net.OpError
 	var oraError *network.OracleError
 	switch {
+	case errors.Is(err, driver.ErrBadConn):
+		return true
 	case errors.Is(err, io.EOF):
 		return true
 	case errors.Is(err, syscall.EPIPE):

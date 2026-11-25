@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"reflect"
 	"strconv"
@@ -28,6 +29,31 @@ import (
 
 // var ErrConnectionReset error = errors.New("connection reset")
 var read_buffer_size = 0x4000
+
+// maxTNSPacketPayload bounds the payload length accepted from a TNS packet header
+// before allocating in readAll (Oracle's maximum negotiated SDU is 2 MiB).
+const maxTNSPacketPayload uint32 = 16 * 1024 * 1024
+
+// DefaultMaxClrBytes bounds total bytes accumulated by unbounded GetClr / GetFixedClr
+// calls across chunks and TNS packets so a malformed or hostile server cannot trigger
+// unbounded OOM allocation. 64 MiB comfortably covers Oracle VARCHAR2/RAW (<= 32 KiB)
+// and practical LONG/CLOB/BLOB values (CrimsonGate truncates cells at 1 MiB) while
+// failing closed with driver.ErrBadConn on runaway streams. Override per session via
+// Session.MaxClrBytes when a caller genuinely needs larger non-streamed CLR values.
+const DefaultMaxClrBytes int64 = 64 * 1024 * 1024
+
+// MaxLobLocatorBytes bounds Oracle LOB/VECTOR/BFILE locator CLR reads. Standard
+// Oracle LOB locators are 40-86 bytes (and BFILE locators with max directory/file
+// names remain < 4 KiB); 64 KiB leaves wide protocol headroom while preventing
+// unbounded multi-packet locator allocations.
+const MaxLobLocatorBytes int64 = 64 * 1024
+
+func wrapDesyncErr(err error) error {
+	if err == nil || errors.Is(err, ErrConnReset) || errors.Is(err, driver.ErrBadConn) {
+		return err
+	}
+	return fmt.Errorf("TNS stream desync (%v): %w", err, driver.ErrBadConn)
+}
 
 type Data interface {
 	Write(session *Session) error
@@ -66,6 +92,7 @@ type Session struct {
 	UseBigClrChunks   bool
 	UseBigScn         bool
 	ClrChunkSize      int
+	MaxClrBytes       int64
 	breakConn         bool
 	Connected         bool
 	// resetConn         bool
@@ -100,6 +127,32 @@ func NewSessionWithInputBufferForDebug(input []byte) *Session {
 		ClrChunkSize:    0x40,
 		tracer:          trace.NilTracer(),
 	}
+}
+
+func NewSessionWithConnForDebug(conn net.Conn, config *configurations.ConnectionConfig) *Session {
+	if config == nil {
+		config = &configurations.ConnectionConfig{
+			AdvNegoServiceInfo: configurations.AdvNegoServiceInfo{AuthService: nil},
+			SessionInfo: configurations.SessionInfo{
+				SessionDataUnitSize:   0xFFFF,
+				TransportDataUnitSize: 0xFFFF,
+			},
+		}
+	}
+	sess := NewSession(config, trace.NilTracer())
+	sess.Context.handshakeComplete = true
+	sess.Context.Version = 317
+	sess.conn = conn
+	sess.reader = bufio.NewReaderSize(conn, read_buffer_size)
+	sess.Connected = true
+	return sess
+}
+
+func (session *Session) maxClrBytes() int64 {
+	if session.MaxClrBytes > 0 {
+		return session.MaxClrBytes
+	}
+	return DefaultMaxClrBytes
 }
 
 func NewSession(config *configurations.ConnectionConfig, tracer trace.Tracer) *Session {
@@ -791,6 +844,12 @@ func (session *Session) Peek(numBytes int) ([]byte, error) {
 // Read numBytes of data from input buffer if requested data is larger
 // than input buffer session will get the remaining from network stream
 func (session *Session) read(numBytes int) ([]byte, error) {
+	if numBytes < 0 {
+		return nil, wrapDesyncErr(fmt.Errorf("invalid read length: %d", numBytes))
+	}
+	if session.index < 0 || session.index > len(session.inBuffer) {
+		return nil, wrapDesyncErr(fmt.Errorf("invalid session buffer index %d (len %d)", session.index, len(session.inBuffer)))
+	}
 	var err error
 	var pck PacketInterface
 
@@ -803,7 +862,7 @@ func (session *Session) read(numBytes int) ([]byte, error) {
 	// 		return nil, err
 	// 	}
 	// }
-	for session.index+numBytes > len(session.inBuffer) {
+	for numBytes > len(session.inBuffer)-session.index {
 		// if break connection send break message
 		if session.IsBreak() {
 			// _, err = session.BreakConnection()
@@ -848,13 +907,13 @@ func (session *Session) read(numBytes int) ([]byte, error) {
 			session.breakIndex = len(session.inBuffer)
 			err = session.processMarker()
 			if err != nil {
-				return nil, err
+				return nil, wrapDesyncErr(err)
 			}
 			session.index = session.breakIndex
 			// session.ResetBreak()
 			return nil, ErrConnReset
 		} else {
-			return nil, fmt.Errorf("receive abnormal packet type %d instead of data packet", pck.getPacketType())
+			return nil, wrapDesyncErr(fmt.Errorf("receive abnormal packet type %d instead of data packet", pck.getPacketType()))
 		}
 		// pcks := []PacketInterface{pck}
 		// for _, pck := range pcks {
@@ -903,7 +962,7 @@ func (session *Session) read(numBytes int) ([]byte, error) {
 	ret := session.inBuffer[session.index : session.index+numBytes]
 	session.index += numBytes
 	if len(ret) < requiredLen {
-		return nil, errors.New("buffer under-run during read operation")
+		return nil, wrapDesyncErr(errors.New("buffer under-run during read operation"))
 	}
 	return ret, nil
 }
@@ -952,6 +1011,12 @@ func (session *Session) GetError() *OracleError {
 func (session *Session) readAll(size int) error {
 	// session.mu.Lock()
 	// defer session.mu.Unlock()
+	if size < 0 {
+		return wrapDesyncErr(fmt.Errorf("invalid packet payload size: %d", size))
+	}
+	if size == 0 {
+		return nil
+	}
 	index := 0
 	tempBuffer := make([]byte, size)
 	var err error
@@ -959,11 +1024,11 @@ func (session *Session) readAll(size int) error {
 	session.remainingBytes = size
 	for index < size {
 		if session.conn == nil && session.sslConn == nil {
-			return errors.New("closed connection")
+			return wrapDesyncErr(errors.New("closed connection"))
 		}
 		err = session.initRead()
 		if err != nil {
-			return err
+			return wrapDesyncErr(err)
 		}
 		temp, err = session.reader.Read(tempBuffer[index:])
 		if err != nil {
@@ -985,13 +1050,14 @@ func (session *Session) readAll(size int) error {
 func (session *Session) readPacketData() error {
 	var err error
 	if session.remainingBytes > 0 {
-		if session.lastPacket.Len() < 8 { // means break occur inside head
-		}
 		err = session.readAll(session.remainingBytes)
 		if err != nil {
-			return err
+			return wrapDesyncErr(err)
 		}
 		session.remainingBytes = 0
+		if session.lastPacket.Len() < 8 {
+			return wrapDesyncErr(fmt.Errorf("truncated TNS packet header: %d bytes", session.lastPacket.Len()))
+		}
 		return nil
 	}
 	session.lastPacket.Reset()
@@ -1001,7 +1067,7 @@ func (session *Session) readPacketData() error {
 		if session.remainingBytes == 8 {
 			session.remainingBytes = 0
 		}
-		return err
+		return wrapDesyncErr(err)
 	}
 	head := session.lastPacket.Bytes()
 	var length uint32
@@ -1013,10 +1079,16 @@ func (session *Session) readPacketData() error {
 	} else {
 		length = uint32(binary.BigEndian.Uint16(head))
 	}
-	length -= 8
-	err = session.readAll(int(length))
+	if length < 8 {
+		return wrapDesyncErr(fmt.Errorf("invalid TNS packet length: %d", length))
+	}
+	payloadLen := length - 8
+	if payloadLen > maxTNSPacketPayload {
+		return wrapDesyncErr(fmt.Errorf("TNS packet payload length %d exceeds maximum %d", payloadLen, maxTNSPacketPayload))
+	}
+	err = session.readAll(int(payloadLen))
 	if err != nil {
-		return err
+		return wrapDesyncErr(err)
 	}
 	session.tracer.LogPacket("Read packet:", session.lastPacket.Bytes())
 	return nil
@@ -1030,6 +1102,9 @@ func (session *Session) readPacket() (PacketInterface, error) {
 		return nil, err
 	}
 	packetData := session.lastPacket.Bytes()
+	if len(packetData) < 8 {
+		return nil, wrapDesyncErr(fmt.Errorf("truncated TNS packet: %d bytes", len(packetData)))
+	}
 	pckType := PacketType(packetData[4])
 	flag := packetData[5]
 	// session.isFinalPacketRead = flag&0x20 > 0
@@ -1084,23 +1159,40 @@ func (session *Session) readPacket() (PacketInterface, error) {
 		}
 		return session.readPacket()
 	case ACCEPT:
-		return newAcceptPacketFromData(packetData, session.Context.connConfig), nil
+		pck := newAcceptPacketFromData(packetData, session.Context.connConfig)
+		if pck == nil {
+			return nil, wrapDesyncErr(fmt.Errorf("malformed ACCEPT packet: %d bytes", len(packetData)))
+		}
+		return pck, nil
 	case REFUSE:
-		return newRefusePacketFromData(packetData), nil
+		pck := newRefusePacketFromData(packetData)
+		if pck == nil {
+			return nil, wrapDesyncErr(fmt.Errorf("malformed REFUSE packet: %d bytes", len(packetData)))
+		}
+		return pck, nil
 	case REDIRECT:
 		pck := newRedirectPacketFromData(packetData)
+		if pck == nil {
+			return nil, wrapDesyncErr(fmt.Errorf("truncated REDIRECT packet: %d bytes", len(packetData)))
+		}
 		dataLen := binary.BigEndian.Uint16(packetData[8:])
 		var data string
 		if uint16(pck.length) <= pck.dataOffset {
 			err = session.readPacketData()
+			if err != nil {
+				return nil, wrapDesyncErr(err)
+			}
 			packetData = session.lastPacket.Bytes()
 			dataPck, err := newDataPacketFromData(packetData, session.Context, session.tracer, &session.mu)
 			if err != nil {
-				return nil, err
+				return nil, wrapDesyncErr(err)
 			}
 			data = string(dataPck.buffer)
 		} else {
-			data = string(packetData[10 : 10+dataLen])
+			if 10+int(dataLen) > len(packetData) {
+				return nil, wrapDesyncErr(fmt.Errorf("REDIRECT packet data length %d exceeds packet size %d", dataLen, len(packetData)))
+			}
+			data = string(packetData[10 : 10+int(dataLen)])
 		}
 		// fmt.Println("data returned: ", data)
 		length := strings.Index(data, "\x00")
@@ -1113,6 +1205,9 @@ func (session *Session) readPacket() (PacketInterface, error) {
 		return pck, nil
 	case DATA:
 		dataPck, err := newDataPacketFromData(packetData, session.Context, session.tracer, &session.mu)
+		if err != nil {
+			return nil, wrapDesyncErr(err)
+		}
 		if dataPck != nil {
 			if session.Context.connConfig.SSL && (dataPck.dataFlag&0x8000 > 0 || dataPck.flag&0x80 > 0) {
 				session.negotiate()
@@ -1123,7 +1218,7 @@ func (session *Session) readPacket() (PacketInterface, error) {
 				session.Disconnect()
 				err = driver.ErrBadConn
 			}
-			if session.index > 0 && session.breakIndex <= session.index {
+			if session.index > 0 && session.index <= len(session.inBuffer) && session.breakIndex <= session.index {
 				remaining := session.inBuffer[session.index:]
 				if len(remaining) == 0 {
 					session.inBuffer = nil
@@ -1143,7 +1238,11 @@ func (session *Session) readPacket() (PacketInterface, error) {
 		}
 		return nil, err
 	case MARKER:
-		return newMarkerPacketFromData(packetData, session.Context), nil
+		markerPck := newMarkerPacketFromData(packetData, session.Context)
+		if markerPck == nil {
+			return nil, wrapDesyncErr(fmt.Errorf("malformed MARKER packet: %d bytes", len(packetData)))
+		}
+		return markerPck, nil
 		// switch pck.markerType {
 		// case 0:
 		// 	session.breakConn = true
@@ -1369,7 +1468,7 @@ func (session *Session) readPacket() (PacketInterface, error) {
 		// fallthrough
 	default:
 		// fmt.Printf("Packet Data: %#v\n", packetData)
-		return nil, fmt.Errorf("unsupported packet type: %d", pckType)
+		return nil, wrapDesyncErr(fmt.Errorf("unsupported packet type: %d", pckType))
 	}
 }
 
@@ -1381,7 +1480,13 @@ func (session *Session) PutString(data string) {
 // GetString read a string data from input buffer
 func (session *Session) GetString(length int) (string, error) {
 	ret, err := session.GetClr()
-	return string(ret[:length]), err
+	if err != nil {
+		return "", err
+	}
+	if length < 0 || length > len(ret) {
+		return "", wrapDesyncErr(fmt.Errorf("invalid string length %d for CLR of %d bytes", length, len(ret)))
+	}
+	return string(ret[:length]), nil
 }
 
 // PutBytes write bytes of data to output buffer
@@ -1608,7 +1713,7 @@ func (session *Session) GetInt64(size int, compress bool, bigEndian bool) (int64
 	if compress {
 		rb, err := session.read(1)
 		if err != nil {
-			return 0, err
+			return 0, wrapDesyncErr(err)
 		}
 		size = int(rb[0])
 		if size&0x80 > 0 {
@@ -1619,13 +1724,14 @@ func (session *Session) GetInt64(size int, compress bool, bigEndian bool) (int64
 	}
 	if size == 0 {
 		return 0, nil
-	} else if size > 8 {
-		// When compress is true, "size" may be a value greater than 8 in some cases
-		return 0, errors.New("invalid size for GetInt64: " + strconv.Itoa(size))
+	} else if size < 0 || size > 8 {
+		// When compress is true, "size" may be a value greater than 8 on malformed streams;
+		// classify invalid integer widths as driver.ErrBadConn so callers discard the connection.
+		return 0, wrapDesyncErr(errors.New("invalid size for GetInt64: " + strconv.Itoa(size)))
 	}
 	rb, err := session.read(size)
 	if err != nil {
-		return 0, err
+		return 0, wrapDesyncErr(err)
 	}
 	temp := make([]byte, 8)
 	if bigEndian {
@@ -1669,50 +1775,78 @@ func (session *Session) GetNullTermString(maxSize int) (result string, err error
 	return
 }
 
-// GetClr reed variable length bytearray from input buffer
-func (session *Session) GetClr() (output []byte, err error) {
+// GetClrStrict reads a variable-length CLR byte array while enforcing a hard
+// upper bound of maxBytes total payload bytes across all chunks and packets.
+// Unlike GetClrLimited (which truncates and drains), exceeding maxBytes fails
+// immediately with driver.ErrBadConn so callers discard the desynced connection
+// without allocating or draining unbounded wire data.
+func (session *Session) GetClrStrict(maxBytes int64) (output []byte, err error) {
+	if maxBytes < 0 {
+		return nil, wrapDesyncErr(fmt.Errorf("invalid CLR max bytes: %d", maxBytes))
+	}
 	var nb byte
 	nb, err = session.GetByte()
 	if err != nil {
-		return
+		return nil, wrapDesyncErr(err)
 	}
 	if nb == 0 || nb == 0xFF || nb == 0xFD {
-		output = nil
-		err = nil
-		return
+		return nil, nil
 	}
-	chunkSize := int(nb)
-	var chunk []byte
+	const readStep int64 = 32 * 1024
 	var tempBuffer bytes.Buffer
-	if chunkSize == 0xFE {
+	appendChunk := func(chunkSize int64) error {
+		if chunkSize < 0 || chunkSize > math.MaxUint32 || chunkSize > int64(math.MaxInt) {
+			return wrapDesyncErr(fmt.Errorf("invalid CLR chunk length: %d", chunkSize))
+		}
+		if chunkSize > maxBytes-int64(tempBuffer.Len()) {
+			return wrapDesyncErr(fmt.Errorf("CLR value length exceeds maximum %d bytes", maxBytes))
+		}
 		for chunkSize > 0 {
-			//if session.IsBreak() {
-			//	break
-			//}
-			if session.UseBigClrChunks {
-				chunkSize, err = session.GetInt(4, true, true)
-			} else {
-				nb, err = session.GetByte()
-				chunkSize = int(nb)
+			step := chunkSize
+			if step > readStep {
+				step = readStep
 			}
-			if err != nil {
-				return
-			}
-			chunk, err = session.GetBytes(chunkSize)
-			if err != nil {
-				return
+			chunk, readErr := session.GetBytes(int(step))
+			if readErr != nil {
+				return wrapDesyncErr(readErr)
 			}
 			tempBuffer.Write(chunk)
+			chunkSize -= step
+		}
+		return nil
+	}
+	chunkSize := int64(nb)
+	if chunkSize == 0xFE {
+		for {
+			if session.UseBigClrChunks {
+				chunkSize, err = session.GetInt64(4, true, true)
+			} else {
+				nb, err = session.GetByte()
+				chunkSize = int64(nb)
+			}
+			if err != nil {
+				return nil, wrapDesyncErr(err)
+			}
+			if chunkSize == 0 {
+				break
+			}
+			if err = appendChunk(chunkSize); err != nil {
+				return nil, err
+			}
 		}
 	} else {
-		chunk, err = session.GetBytes(chunkSize)
-		if err != nil {
-			return
+		if err = appendChunk(chunkSize); err != nil {
+			return nil, err
 		}
-		tempBuffer.Write(chunk)
 	}
 	output = tempBuffer.Bytes()
-	return
+	return output, nil
+}
+
+// GetClr reads a variable-length CLR byte array bounded by Session.MaxClrBytes
+// (defaulting to DefaultMaxClrBytes = 64 MiB).
+func (session *Session) GetClr() (output []byte, err error) {
+	return session.GetClrStrict(session.maxClrBytes())
 }
 
 // GetClrLimited reads a variable-length CLR byte array while retaining at most
@@ -1736,34 +1870,33 @@ func (session *Session) GetClrLimited(maxBytes int64) (output []byte, err error)
 // ReadClrInto reads a variable-length CLR byte array directly into dst, writing
 // at most maxBytes additional bytes (maxBytes < 0 is unlimited; maxBytes == 0
 // drains without writing) and discarding any remaining wire bytes in 32 KiB steps.
+// Any framing or read failure that prevents draining the full CLR value wraps
+// driver.ErrBadConn (unless ErrConnReset) so callers discard the desynced connection.
 func (session *Session) ReadClrInto(dst *bytes.Buffer, maxBytes int64) error {
 	nb, err := session.GetByte()
 	if err != nil {
-		return err
+		return wrapDesyncErr(err)
 	}
 	if nb == 0 || nb == 0xFF || nb == 0xFD {
 		return nil
 	}
-	const drainStep = 32 * 1024
+	const drainStep int64 = 32 * 1024
 	var written int64
-	consume := func(chunkSize int) error {
+	consume := func(chunkSize int64) error {
 		for chunkSize > 0 {
 			step := chunkSize
 			if step > drainStep {
 				step = drainStep
 			}
-			chunk, readErr := session.GetBytes(step)
+			chunk, readErr := session.GetBytes(int(step))
 			if readErr != nil {
-				return readErr
+				return wrapDesyncErr(readErr)
 			}
 			if dst != nil && (maxBytes < 0 || written < maxBytes) {
 				if maxBytes >= 0 {
 					remaining := maxBytes - written
 					if int64(len(chunk)) > remaining {
 						chunk = chunk[:remaining]
-					}
-					if dst.Len()+len(chunk) > drainStep && dst.Cap() < int(maxBytes) {
-						dst.Grow(int(maxBytes) - dst.Len())
 					}
 				}
 				dst.Write(chunk)
@@ -1773,17 +1906,23 @@ func (session *Session) ReadClrInto(dst *bytes.Buffer, maxBytes int64) error {
 		}
 		return nil
 	}
-	chunkSize := int(nb)
+	chunkSize := int64(nb)
 	if chunkSize == 0xFE {
-		for chunkSize > 0 {
+		for {
 			if session.UseBigClrChunks {
-				chunkSize, err = session.GetInt(4, true, true)
+				chunkSize, err = session.GetInt64(4, true, true)
 			} else {
 				nb, err = session.GetByte()
-				chunkSize = int(nb)
+				chunkSize = int64(nb)
 			}
 			if err != nil {
-				return err
+				return wrapDesyncErr(err)
+			}
+			if chunkSize == 0 {
+				break
+			}
+			if chunkSize < 0 || chunkSize > math.MaxUint32 {
+				return wrapDesyncErr(fmt.Errorf("invalid CLR chunk length: %d", chunkSize))
 			}
 			if err = consume(chunkSize); err != nil {
 				return err
@@ -1802,10 +1941,16 @@ func (session *Session) GetDlc() (output []byte, err error) {
 	var length int
 	length, err = session.GetInt(4, true, true)
 	if err != nil {
-		return
+		return nil, wrapDesyncErr(err)
+	}
+	if length < 0 {
+		return nil, wrapDesyncErr(fmt.Errorf("invalid DLC length: %d", length))
 	}
 	if length > 0 {
 		output, err = session.GetClr()
+		if err != nil {
+			return nil, wrapDesyncErr(err)
+		}
 		if len(output) > length {
 			output = output[:length]
 		}
@@ -1952,21 +2097,39 @@ func (session *Session) WriteInt(buffer *bytes.Buffer, number interface{}, size 
 func (session *Session) GetFixedClr() ([]byte, error) {
 	nb, err := session.GetByte()
 	if err != nil {
-		return nil, err
+		return nil, wrapDesyncErr(err)
 	}
-	var size int
+	var size int64
 	switch nb {
 	case 0, 0xFD, 0xFF:
 		return nil, nil
 	case 0xFE:
-		size, err = session.GetInt(4, false, true)
+		size, err = session.GetInt64(4, false, true)
 		if err != nil {
-			return nil, err
+			return nil, wrapDesyncErr(err)
 		}
 	default:
-		size = int(nb)
+		size = int64(nb)
 	}
-	return session.GetBytes(size)
+	maxBytes := session.maxClrBytes()
+	if size < 0 || size > maxBytes || size > int64(math.MaxInt) {
+		return nil, wrapDesyncErr(fmt.Errorf("invalid fixed CLR length: %d (max %d)", size, maxBytes))
+	}
+	const readStep int64 = 32 * 1024
+	var tempBuffer bytes.Buffer
+	for size > 0 {
+		step := size
+		if step > readStep {
+			step = readStep
+		}
+		chunk, readErr := session.GetBytes(int(step))
+		if readErr != nil {
+			return nil, wrapDesyncErr(readErr)
+		}
+		tempBuffer.Write(chunk)
+		size -= step
+	}
+	return tempBuffer.Bytes(), nil
 }
 func (session *Session) WriteFixedClr(buffer *bytes.Buffer, data []byte) {
 	if len(data) > 0xFC {

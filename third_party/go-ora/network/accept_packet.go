@@ -40,8 +40,12 @@ func newAcceptPacketFromData(packetData []byte, config *configurations.Connectio
 	reconAddStart := binary.BigEndian.Uint16(packetData[28:])
 	reconAddLen := binary.BigEndian.Uint16(packetData[30:])
 	reconAdd := ""
-	if reconAddStart != 0 && reconAddLen != 0 && uint16(len(packetData)) > (reconAddStart+reconAddLen) {
-		reconAdd = string(packetData[reconAddStart:(reconAddStart + reconAddLen)])
+	// int arithmetic: uint16 start+len can wrap and bypass the bounds check.
+	if reconAddStart != 0 && reconAddLen != 0 {
+		end := int(reconAddStart) + int(reconAddLen)
+		if end <= len(packetData) {
+			reconAdd = string(packetData[int(reconAddStart):end])
+		}
 	}
 	pck := AcceptPacket{
 		Packet: Packet{
@@ -70,12 +74,21 @@ func newAcceptPacketFromData(packetData []byte, config *configurations.Connectio
 			flag:       packetData[5],
 		},
 	}
+	if int(pck.dataOffset) > len(packetData) {
+		return nil
+	}
 	pck.buffer = packetData[int(pck.dataOffset):]
 	if pck.sessionCtx.Version >= 315 {
+		if len(packetData) < 40 {
+			return nil
+		}
 		pck.sessionCtx.SessionDataUnit = binary.BigEndian.Uint32(packetData[32:])
 		pck.sessionCtx.TransportDataUnit = binary.BigEndian.Uint32(packetData[36:])
 	}
 	if (pck.flag & 1) > 0 {
+		if pck.length < 16 || int(pck.length-16) > len(packetData) {
+			return nil
+		}
 		pck.length -= 16
 		pck.sessionCtx.SID = packetData[int(pck.length):]
 	}

@@ -44,6 +44,9 @@ func (resultSet *ResultSet) load(session *network.Session) error {
 	if resultSet.columnCount == 0 {
 		resultSet.columnCount = columnCount
 	}
+	if resultSet.columnCount < 0 {
+		return fmt.Errorf("invalid column count %d: %w", resultSet.columnCount, driver.ErrBadConn)
+	}
 
 	if len(resultSet.currentRow) != resultSet.columnCount {
 		resultSet.currentRow = make(Row, resultSet.columnCount)
@@ -62,7 +65,7 @@ func (resultSet *ResultSet) load(session *network.Session) error {
 	}
 	resultSet.setBitVector(bitVector)
 	_, err = session.GetDlc()
-	return nil
+	return err
 }
 
 // setBitVector bit vector is an array of bit that defines which column needs to be read
