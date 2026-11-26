@@ -469,7 +469,9 @@ export function toOracleRawSql(query: Pick<SQLQuery, 'sql' | 'dataset' | 'table'
   if (!sql) {
     return '';
   }
-  const select = selectClause(sql);
+  // With a table but no column picked yet, select every column (like typing `SELECT *`)
+  // instead of producing empty SQL, which silently shows "No data".
+  const select = selectClause(sql) || (table ? '*' : '');
   if (!select) {
     return '';
   }

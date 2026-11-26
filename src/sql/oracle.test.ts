@@ -113,8 +113,15 @@ describe('toOracleRawSql', () => {
     ).toBe('SELECT * FROM "HR"."EMP"');
   });
 
-  it('returns empty SQL without columns', () => {
-    expect(toOracleRawSql({ sql: { columns: [] }, table: 'EMP' }, 19)).toBe('');
+  it('selects all columns when a table is picked but no column yet', () => {
+    expect(toOracleRawSql({ sql: { columns: [] }, dataset: 'HR', table: 'EMP' }, 19)).toBe('SELECT * FROM "HR"."EMP"');
+    expect(
+      toOracleRawSql({ sql: { columns: [col('')], limit: 50 } as unknown as SQLExpression, dataset: 'HR', table: 'EMP' }, 19)
+    ).toBe('SELECT * FROM "HR"."EMP" FETCH FIRST 50 ROWS ONLY');
+  });
+
+  it('returns empty SQL without a table and columns, or without a builder model', () => {
+    expect(toOracleRawSql({ sql: { columns: [] } }, 19)).toBe('');
     expect(toOracleRawSql({ table: 'EMP' }, 19)).toBe('');
   });
 
