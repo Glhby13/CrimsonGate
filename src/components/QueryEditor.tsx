@@ -3,7 +3,7 @@ import { QueryEditorProps } from '@grafana/data';
 import { SQLOptions, SQLQuery, SqlQueryEditor } from '@grafana/plugin-ui';
 
 import type { CrimsonGateDataSource } from '../datasource';
-import { ensureBuilderRawSql, toEditorFormat, toWireFormat } from '../sql/oracle';
+import { ensureBuilderRawSql, normalizeBuilderSql, toEditorFormat, toWireFormat } from '../sql/oracle';
 
 export type Props = QueryEditorProps<CrimsonGateDataSource, SQLQuery, SQLOptions>;
 
@@ -28,7 +28,11 @@ export function QueryEditor(props: Props) {
   }, [datasource]);
 
   const editorQuery = useMemo<SQLQuery>(
-    () => ({ ...query, format: query.format === undefined ? undefined : toEditorFormat(query.format) }),
+    () =>
+      normalizeBuilderSql({
+        ...query,
+        format: query.format === undefined ? undefined : toEditorFormat(query.format),
+      }),
     [query]
   );
 

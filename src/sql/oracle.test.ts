@@ -12,6 +12,8 @@ import {
   toEditorFormat,
   toOracleRawSql,
   ensureBuilderRawSql,
+  defaultBuilderSql,
+  normalizeBuilderSql,
   toWireFormat,
   whereTreeHasRules,
 } from './oracle';
@@ -408,6 +410,10 @@ describe('ensureBuilderRawSql', () => {
     const r = ensureBuilderRawSql(q, 23);
     expect(r.rawSql).toBe('SELECT * FROM "CG_HR"."DEPARTMENTS" FETCH FIRST 50 ROWS ONLY');
     expect(r.sql?.limit).toBe(50);
+    // plugin-ui's builder rows map over these arrays; they must match applyQueryDefaults().
+    expect(r.sql).toEqual(defaultBuilderSql());
+    expect(Array.isArray(r.sql?.columns) && r.sql?.columns.length).toBe(1);
+    expect(Array.isArray(r.sql?.groupBy) && r.sql?.groupBy.length).toBe(1);
     expect(ensureBuilderRawSql(q, 11).rawSql).toBe('SELECT * FROM (SELECT * FROM "CG_HR"."DEPARTMENTS") WHERE ROWNUM <= 50');
   });
 
@@ -418,5 +424,35 @@ describe('ensureBuilderRawSql', () => {
     expect(ensureBuilderRawSql(code)).toBe(code);
     expect(ensureBuilderRawSql(noTable)).toBe(noTable);
     expect(ensureBuilderRawSql(built)).toBe(built);
+  });
+});
+
+describe('defaultBuilderSql', () => {
+  it('yields SELECT * until a column is picked, then a normal aggregate query', () => {
+    const sql = defaultBuilderSql();
+    expect(toOracleRawSql({ sql, dataset: 'CG_HR', table: 'EMPLOYEES' }, 23)).toBe(
+      'SELECT * FROM "CG_HR"."EMPLOYEES" FETCH FIRST 50 ROWS ONLY'
+    );
+    const counted = { ...sql, columns: [col('EMPLOYEE_ID', 'COUNT')] } as unknown as SQLExpression;
+    expect(toOracleRawSql({ sql: counted, dataset: 'CG_HR', table: 'EMPLOYEES' }, 23)).toBe(
+      'SELECT COUNT("EMPLOYEE_ID") FROM "CG_HR"."EMPLOYEES" FETCH FIRST 50 ROWS ONLY'
+    );
+  });
+});
+
+describe('normalizeBuilderSql', () => {
+  it('repairs builder SQL saved without groupBy/columns', () => {
+    const old = { refId: 'A', table: 'T', sql: { columns: [], limit: 50 } } as unknown as SQLQuery;
+    const fixed = normalizeBuilderSql(old);
+    expect(fixed.sql?.groupBy).toEqual(defaultBuilderSql().groupBy);
+    expect(fixed.sql?.columns).toEqual(defaultBuilderSql().columns);
+    expect(fixed.sql?.limit).toBe(50);
+  });
+
+  it('keeps complete or missing SQL as-is', () => {
+    const none = { refId: 'A' } as unknown as SQLQuery;
+    const full = { refId: 'A', sql: defaultBuilderSql() } as unknown as SQLQuery;
+    expect(normalizeBuilderSql(none)).toBe(none);
+    expect(normalizeBuilderSql(full)).toBe(full);
   });
 });

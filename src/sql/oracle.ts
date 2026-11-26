@@ -524,6 +524,19 @@ export function toOracleRawSql(query: Pick<SQLQuery, 'sql' | 'dataset' | 'table'
 export const DEFAULT_BUILDER_LIMIT = 50;
 
 /**
+ * Same shape as plugin-ui's applyQueryDefaults(): one empty function column and one empty group-by.
+ * The builder's rows (SelectRow / GroupByRow) call `.map` on these arrays, so they must exist;
+ * an empty `{ columns: [] }` crashed the editor as soon as an aggregation was picked.
+ */
+export function defaultBuilderSql(): SQLExpression {
+  return {
+    columns: [{ type: 'function', parameters: [] }],
+    groupBy: [{ type: 'groupBy', property: { type: 'string' } }],
+    limit: DEFAULT_BUILDER_LIMIT,
+  } as unknown as SQLExpression;
+}
+
+/**
  * plugin-ui resets `sql` and `rawSql` when the table changes and only regenerates SQL after a column
  * edit, so a freshly picked table would run nothing ("No data"). Fill in `SELECT * ... <limit 50>`
  * for builder queries that have a table but no SQL yet; code-mode and already-built queries are untouched.
@@ -532,7 +545,22 @@ export function ensureBuilderRawSql<T extends SQLQuery>(query: T, majorVersion?:
   if (query.editorMode === 'code' || !query.table || query.rawSql?.trim()) {
     return query;
   }
-  const sql: SQLExpression = query.sql ?? { columns: [], limit: DEFAULT_BUILDER_LIMIT };
+  const sql: SQLExpression = query.sql ?? defaultBuilderSql();
   const rawSql = toOracleRawSql({ sql, dataset: query.dataset, table: query.table }, majorVersion);
   return rawSql ? { ...query, sql, rawSql } : query;
+}
+
+/** Fill missing builder arrays (e.g. queries saved by 0.2.2-beta with `{ columns: [] }`) so the editor cannot crash. */
+export function normalizeBuilderSql<T extends SQLQuery>(query: T): T {
+  const sql = query.sql;
+  if (!sql) {
+    return query;
+  }
+  const d = defaultBuilderSql();
+  const columns = Array.isArray(sql.columns) && sql.columns.length > 0 ? sql.columns : d.columns;
+  const groupBy = Array.isArray(sql.groupBy) && sql.groupBy.length > 0 ? sql.groupBy : d.groupBy;
+  if (columns === sql.columns && groupBy === sql.groupBy) {
+    return query;
+  }
+  return { ...query, sql: { ...sql, columns, groupBy } };
 }

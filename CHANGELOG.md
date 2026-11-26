@@ -3,7 +3,9 @@
 All releases are **beta** (not yet stable). Versions follow `MAJOR.MINOR.PATCH-beta`; the matching
 custom Grafana image is `harbor.../grafana-custom:<grafana>-crimsongate-<MAJOR.MINOR.PATCH>`.
 
-## Unreleased
+## 0.2.3-beta (2026-11-26)
+
+- Fix: picking a column and an aggregation (e.g. COUNT) after selecting a table crashed the editor (`Cannot read properties of undefined (reading 'map')`). The default builder SQL now matches plugin-ui's shape (one empty column and one empty group-by), and queries saved by 0.2.2-beta are repaired when opened.
 
 - Repository is now data source only: the custom Grafana image tooling (`Dockerfile`, `scripts/build-grafana-custom.sh`, catalog plugin bundling) moved to a separate repository.
 - README rewritten for installing CrimsonGate in any Grafana (CLI, manual, Docker, Kubernetes/offline), Oracle read-only user, configuration, provisioning and macros.
