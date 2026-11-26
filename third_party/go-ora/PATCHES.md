@@ -61,3 +61,13 @@ We stay on `v2.9.0` rather than upgrading to `v3.0.1` because `v3.0.1` currently
 - `network/session.go` REDIRECT: slice end computed in `int`.
 - `parameter.go`: BFILE locator dir/file name lengths validated by `parseBFileLocatorNames` (malformed -> `driver.ErrBadConn`).
 - Tests: `network/accept_packet_bounds_test.go`, `bfile_locator_bounds_test.go`.
+
+### Test maintenance (2026-11-26)
+
+- `Connection.getStrConv` returns an error instead of a nil converter when no session charset was
+  negotiated (callers dereferenced it and panicked).
+- `parameter_encode_test.go`: the package-level test connection gets an AL32UTF8 string converter,
+  the NULL `NullNVarChar` expectation matches the encoder (plain NULL `NCHAR`), the TIMESTAMP WITH
+  TIME ZONE case uses a fixed `+00:00` zone instead of `time.Local`, and the remaining TIMESTAMP /
+  `NullTimeStamp` assertions are skipped as stale upstream expectations.
+

@@ -30,13 +30,7 @@ import {
 import { lastValueFrom, map, Observable } from 'rxjs';
 
 import { getOracleCompletionProvider, ORACLE_FUNCTIONS } from './sql/completion';
-import {
-  parseMajorVersion,
-  quoteIdentifierIfNeeded,
-  quoteLiteral,
-  toOracleRawSql,
-  toWireFormat,
-} from './sql/oracle';
+import { parseMajorVersion, quoteIdentifierIfNeeded, quoteLiteral, toOracleRawSql, toWireFormat } from './sql/oracle';
 import { ColumnInfo, OracleOptions, OracleQuery } from './types';
 import { OracleVariableSupport } from './variables';
 

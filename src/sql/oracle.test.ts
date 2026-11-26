@@ -119,7 +119,10 @@ describe('toOracleRawSql', () => {
   it('selects all columns when a table is picked but no column yet', () => {
     expect(toOracleRawSql({ sql: { columns: [] }, dataset: 'HR', table: 'EMP' }, 19)).toBe('SELECT * FROM "HR"."EMP"');
     expect(
-      toOracleRawSql({ sql: { columns: [col('')], limit: 50 } as unknown as SQLExpression, dataset: 'HR', table: 'EMP' }, 19)
+      toOracleRawSql(
+        { sql: { columns: [col('')], limit: 50 } as unknown as SQLExpression, dataset: 'HR', table: 'EMP' },
+        19
+      )
     ).toBe('SELECT * FROM "HR"."EMP" FETCH FIRST 50 ROWS ONLY');
   });
 
@@ -406,7 +409,13 @@ describe('toOracleRawSql fail-closed filters', () => {
 
 describe('ensureBuilderRawSql', () => {
   it('fills SELECT * with the default limit when a table is picked but SQL is empty', () => {
-    const q = { refId: 'A', editorMode: 'builder', dataset: 'CG_HR', table: 'DEPARTMENTS', rawSql: '' } as unknown as SQLQuery;
+    const q = {
+      refId: 'A',
+      editorMode: 'builder',
+      dataset: 'CG_HR',
+      table: 'DEPARTMENTS',
+      rawSql: '',
+    } as unknown as SQLQuery;
     const r = ensureBuilderRawSql(q, 23);
     expect(r.rawSql).toBe('SELECT * FROM "CG_HR"."DEPARTMENTS" FETCH FIRST 50 ROWS ONLY');
     expect(r.sql?.limit).toBe(50);
@@ -414,13 +423,20 @@ describe('ensureBuilderRawSql', () => {
     expect(r.sql).toEqual(defaultBuilderSql());
     expect(Array.isArray(r.sql?.columns) && r.sql?.columns.length).toBe(1);
     expect(Array.isArray(r.sql?.groupBy) && r.sql?.groupBy.length).toBe(1);
-    expect(ensureBuilderRawSql(q, 11).rawSql).toBe('SELECT * FROM (SELECT * FROM "CG_HR"."DEPARTMENTS") WHERE ROWNUM <= 50');
+    expect(ensureBuilderRawSql(q, 11).rawSql).toBe(
+      'SELECT * FROM (SELECT * FROM "CG_HR"."DEPARTMENTS") WHERE ROWNUM <= 50'
+    );
   });
 
   it('leaves code mode, queries without a table and already built SQL untouched', () => {
     const code = { refId: 'A', editorMode: 'code', table: 'T', rawSql: '' } as unknown as SQLQuery;
     const noTable = { refId: 'A', editorMode: 'builder', rawSql: '' } as unknown as SQLQuery;
-    const built = { refId: 'A', editorMode: 'builder', table: 'T', rawSql: 'SELECT 1 FROM DUAL' } as unknown as SQLQuery;
+    const built = {
+      refId: 'A',
+      editorMode: 'builder',
+      table: 'T',
+      rawSql: 'SELECT 1 FROM DUAL',
+    } as unknown as SQLQuery;
     expect(ensureBuilderRawSql(code)).toBe(code);
     expect(ensureBuilderRawSql(noTable)).toBe(noTable);
     expect(ensureBuilderRawSql(built)).toBe(built);

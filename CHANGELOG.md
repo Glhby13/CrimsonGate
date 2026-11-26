@@ -5,6 +5,8 @@ custom Grafana image is `harbor.../grafana-custom:<grafana>-crimsongate-<MAJOR.M
 
 ## Unreleased
 
+- E2E tests rewritten for CrimsonGate's config and query editors (connection fields, connection-type switching, Save & test validation error, builder/code modes); they no longer need an Oracle database, so they run in CI against every Grafana version in the matrix.
+- go-ora: `getStrConv` returns an error instead of a nil converter; the vendored upstream `TestEncodeValue` is deterministic (fixed time zone) and its stale TIMESTAMP expectations are skipped.
 - Repository hygiene: local AI-assistant files (`.claude/`, `.codex/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) are no longer tracked and are git-ignored; authoring-tool headers removed from sources and test data.
 
 ## 0.2.3-beta (2026-11-26)

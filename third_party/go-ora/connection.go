@@ -326,6 +326,10 @@ func (conn *Connection) getStrConv(charsetID int) (converters.IStringConverter, 
 	if conn.nStrConv != nil && charsetID == conn.nStrConv.GetLangID() {
 		return conn.nStrConv, nil
 	}
+	if conn.sStrConv == nil {
+		// CrimsonGate: return an error instead of a nil converter (callers dereference it).
+		return nil, fmt.Errorf("no string converter for charset id %d (session not negotiated)", charsetID)
+	}
 	return conn.sStrConv, nil
 	//temp := converters.NewStringConverter(charsetID)
 	//if temp == nil {
