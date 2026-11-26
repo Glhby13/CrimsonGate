@@ -42,8 +42,8 @@ function fakeTemplateSrv(): TemplateSrv {
 describe('CrimsonGateDataSource', () => {
   const ds = new CrimsonGateDataSource(settings, fakeTemplateSrv());
 
-  it('defaults the dataset to the upper-cased user schema', () => {
-    expect(ds.dataset).toBe('GRAFANA_READER');
+  it('does not preset a dataset, so the schema dropdown lists every accessible schema', () => {
+    expect(ds.dataset).toBeUndefined();
   });
 
   it('interpolates multi-value variables as quoted, escaped lists', () => {

@@ -93,6 +93,7 @@ export class CrimsonGateDataSource extends SqlDatasource {
   majorVersion?: number;
   private versionPromise?: Promise<number | undefined>;
   private columnCache = new Map<string, Promise<ColumnInfo[]>>();
+  private userSchema?: string;
 
   constructor(
     instanceSettings: DataSourceInstanceSettings<OracleOptions>,
@@ -101,7 +102,9 @@ export class CrimsonGateDataSource extends SqlDatasource {
     super(instanceSettings as unknown as DataSourceInstanceSettings<SQLOptions>, templateSrv);
     const user = instanceSettings.jsonData?.user;
     // Oracle's default schema is the connecting user's schema (unquoted names are upper case).
-    this.dataset = user ? user.toUpperCase() : undefined;
+    // Kept separate from `this.dataset`: plugin-ui treats a preset dataset as the ONLY selectable
+    // schema, which hides every other schema the read-only user can access.
+    this.userSchema = user ? user.toUpperCase() : undefined;
     this.variables = new OracleVariableSupport(this);
   }
 
@@ -136,7 +139,7 @@ export class CrimsonGateDataSource extends SqlDatasource {
   }
 
   fetchColumns(schema: string | undefined, table: string): Promise<ColumnInfo[]> {
-    const s = schema || this.dataset || '';
+    const s = schema || this.userSchema || '';
     const key = `${s}\u0000${table}`;
     let p = this.columnCache.get(key);
     if (!p) {
@@ -182,7 +185,7 @@ export class CrimsonGateDataSource extends SqlDatasource {
       getSqlCompletionProvider: () =>
         getOracleCompletionProvider({
           schemas: () => this.fetchSchemas(),
-          tables: (schema) => this.fetchTables(schema || this.dataset),
+          tables: (schema) => this.fetchTables(schema || this.userSchema),
           columns: (schema, table) => this.fetchColumns(schema, table),
         }),
       toRawSql: (query: SQLQuery) => toOracleRawSql(query, this.majorVersion),
