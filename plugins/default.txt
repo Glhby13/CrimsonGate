@@ -1,0 +1,16 @@
+# Plugin katalog resmi yang di-bundle ke image grafana-custom (offline).
+# Format: <plugin-id>[@versi]  — tanpa versi = versi terbaru yang kompatibel dengan versi Grafana target.
+# Plugin bawaan (core) Grafana akan dilewati otomatis saat build.
+marcusolsson-calendar-panel
+grafana-graphviz-panel
+volkovlabs-echarts-panel
+volkovlabs-form-panel
+marcusolsson-static-datasource
+volkovlabs-links-panel
+volkovlabs-image-panel
+volkovlabs-rss-datasource
+volkovlabs-grapi-datasource
+volkovlabs-table-panel
+marcusolsson-dynamictext-panel
+andrewbmchugh-flow-panel
+canvas

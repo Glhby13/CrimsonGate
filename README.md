@@ -103,17 +103,40 @@ Running UTM VMs alongside Docker Desktop multi-arch `buildx` can exhaust Mac RAM
 # 2. Build frontend + backend and export multi-arch OCI tar (~/.cache/crimsongate/grafana-custom-<tag>.oci.tar)
 #    Does not need Harbor (base/builder images may still be pulled from public registries unless cached).
 #    Docker Desktop is stopped automatically at the end if this script started it.
-./scripts/build-grafana-custom.sh build
+./scripts/build-grafana-custom.sh build 13.3.2          # plugin list: plugins/default.txt
 
 # 3. Start push-phase VMs and wait until k8s nodes Ready, SeaweedFS S3 (:8333), and Harbor (/api/v2.0/ping = 200)
 /Users/macbook/Documents/custom-apps/lab/scripts/lab-build-window.sh start
 
 # 4. Push the OCI index tarball to Harbor via crane (no Docker needed) and verify both platform manifests
-./scripts/build-grafana-custom.sh push
+./scripts/build-grafana-custom.sh push 13.3.2
 
 # 5. Roll out the updated image on the lab Grafana deployment
 ssh lab-bastion "ssh kube-controlplane 'sudo /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml -n lab-dev rollout restart deploy/lab-grafana-dev-lab && sudo /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml -n lab-dev rollout status deploy/lab-grafana-dev-lab'"
 ```
+
+### Choosing the Grafana version and bundled catalog plugins
+
+Production Grafana servers are offline, so every plugin must be inside the image. The script takes the Grafana version and the catalog plugins as arguments:
+
+```bash
+# Grafana version + explicit plugin list (newest version compatible with that Grafana)
+./scripts/build-grafana-custom.sh build 13.3.2 \
+  marcusolsson-calendar-panel volkovlabs-echarts-panel volkovlabs-form-panel \
+  volkovlabs-grapi-datasource andrewbmchugh-flow-panel@1.20.1      # @version pins a release
+
+# Or keep the list in git (recommended, reproducible for lab and office)
+./scripts/build-grafana-custom.sh build 13.3.2 --plugins-file plugins/default.txt
+
+# CrimsonGate only
+./scripts/build-grafana-custom.sh build 13.3.2 --no-plugins
+```
+
+- `scripts/resolve-plugins.py` reads the grafana.com catalog, picks the newest version whose `grafanaDependency` accepts the target Grafana version (or checks the pinned one), rejects AngularJS plugins, downloads the `any` package (or `linux-amd64` + `linux-arm64` for backend plugins), verifies the catalog SHA-256 and caches it in `~/.cache/crimsongate/plugins/`.
+- The resolved set is written to `build/plugins/plugins.lock`, copied next to the OCI tar (`*.plugins.lock`) and baked into the image as `/usr/share/grafana/BUNDLED_PLUGINS.lock` and `/usr/share/grafana/BUNDLED_PLUGINS.txt`.
+- A plugin the base image already bundles (Grafana 13 ships `canvas` in `plugins-bundled`) is kept as-is unless you pin it (`canvas@13.4.1`), which replaces the bundled copy.
+- The Grafana deployment must stay offline-safe: `[plugins] preinstall_disabled = true`, `default_plugins_url = ""`, `[analytics] check_for_plugin_updates = false`, and `allow_loading_unsigned_plugins = crimsongate-datasource`.
+- Lab and office use the **same OCI tar** (same digest): push it to `harbor.lab.local` first, test, then push the identical tar to the office Harbor (`push 13.3.2 --registry <office-harbor> ` with `HARBOR_ROBOT_USER` / `HARBOR_ROBOT_SECRET` and the office CA in `LAB_CA_CERT`).
 
 ### Single-step build + push (`all`, default)
 
@@ -127,10 +150,10 @@ What the script does:
 - Builds the production frontend bundle (`npm run build` via webpack) and `linux/amd64` + `linux/arm64` backend binaries (`mage -v build:linux build:linuxARM64`).
 - Copies `dist/` into `/usr/share/grafana/data/plugins-bundled/crimsongate-datasource` owned by `uid 472` (`Dockerfile`), keeping the plugin intact when `/var/lib/grafana` is mounted as a Kubernetes `emptyDir` or `PersistentVolumeClaim`.
 - In `build` mode: exports a multi-arch OCI image layout archive (`--output type=oci,dest=...`) outside git (`~/.cache/crimsongate/`), prints path + SHA-256, and stops Docker Desktop if the script launched it. This phase does not require Harbor access, though base/builder images may still be pulled from public registries unless already cached locally.
-- In `push` mode: authenticates with `crane auth login --password-stdin` (reading the `grafana-custom+mac-push` robot secret from `lab/SECRETS.md` at runtime) using `SSL_CERT_FILE` with the lab CA (`certs/lab-wildcard.crt`), pushes with `crane push --index`, and verifies `linux/amd64` + `linux/arm64` digests via `crane manifest` / `crane digest`.
-- In `all` mode: authenticates via `docker login --password-stdin` and builds + pushes `harbor.lab.local/grafana-custom/grafana-custom:13.3.2-crimsongate-0.1.0` directly via `docker buildx`.
+- In `push` mode: authenticates with `crane auth login --password-stdin` (reading the `grafana-custom+mac-push` robot secret from `lab/SECRETS.md` at runtime) using `SSL_CERT_FILE` with the lab CA (`certs/lab-wildcard.crt`), pushes the single multi-arch index from the OCI layout with `crane push` (not `--index`, which would nest the index), and verifies that the remote index lists `linux/amd64` + `linux/arm64` as plain image manifests via `crane manifest` / `crane digest`.
+- In `all` mode: authenticates via `docker login --password-stdin` and builds + pushes `harbor.lab.local/grafana-custom/grafana-custom:<grafana>-crimsongate-<image-version>` directly via `docker buildx`.
 
-Optional overrides: `REGISTRY`, `IMAGE_REPO`, `IMAGE_TAG`, `GRAFANA_VERSION`, `IMAGE_VERSION`, `PLATFORMS`, `DIST_IMAGE_DIR`, `OCI_TAR`, `HARBOR_ROBOT_USER`, `HARBOR_ROBOT_SECRET`, `LAB_CA_CERT`, `CRANE_BIN`, `SKIP_LOGIN=1`, `BUILDX_BUILDER`.
+Options: `--plugins-file`, `--no-plugins`, `--registry`, `--image-version`, `--tag`. Optional overrides: `PLUGINS_FILE`, `PLUGIN_CACHE_DIR`, `REGISTRY`, `IMAGE_REPO`, `IMAGE_TAG`, `GRAFANA_VERSION`, `IMAGE_VERSION`, `PLATFORMS`, `DIST_IMAGE_DIR`, `OCI_TAR`, `HARBOR_ROBOT_USER`, `HARBOR_ROBOT_SECRET`, `LAB_CA_CERT`, `CRANE_BIN`, `SKIP_LOGIN=1`, `BUILDX_BUILDER`.
 
 # Distributing your plugin
 

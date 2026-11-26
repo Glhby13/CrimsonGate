@@ -13,15 +13,14 @@ cd "${REPO_ROOT}"
 
 GRAFANA_VERSION="${GRAFANA_VERSION:-13.3.2}"
 PLUGIN_ID="crimsongate-datasource"
-IMAGE_VERSION="${IMAGE_VERSION:-0.1.0}"
+IMAGE_VERSION="${IMAGE_VERSION:-0.2.0}"
 REGISTRY="${REGISTRY:-harbor.lab.local}"
 IMAGE_REPO="${IMAGE_REPO:-grafana-custom/grafana-custom}"
-IMAGE_TAG="${IMAGE_TAG:-${GRAFANA_VERSION}-crimsongate-${IMAGE_VERSION}}"
-FULL_IMAGE="${REGISTRY}/${IMAGE_REPO}:${IMAGE_TAG}"
 PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
-
 DIST_IMAGE_DIR="${DIST_IMAGE_DIR:-${HOME}/.cache/crimsongate}"
-OCI_TAR="${OCI_TAR:-${DIST_IMAGE_DIR}/grafana-custom-${IMAGE_TAG}.oci.tar}"
+PLUGINS_FILE="${PLUGINS_FILE:-${REPO_ROOT}/plugins/default.txt}"
+PLUGIN_CACHE_DIR="${PLUGIN_CACHE_DIR:-${DIST_IMAGE_DIR}/plugins}"
+PLUGINS_OUT_DIR="${REPO_ROOT}/build/plugins"
 
 SECRETS_FILE="${SECRETS_FILE:-/Users/macbook/Documents/custom-apps/lab/SECRETS.md}"
 HARBOR_ROBOT_USER="${HARBOR_ROBOT_USER:-robot\$grafana-custom+mac-push}"
@@ -30,62 +29,81 @@ CRANE_BIN="${CRANE_BIN:-/opt/homebrew/bin/crane}"
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") [build|push|all]
+Usage: $(basename "$0") [build|push|all] [GRAFANA_VERSION] [PLUGIN[@VERSION] ...] [options]
 
-Build and/or push the custom multi-arch Grafana image bundled with CrimsonGate.
+Build and/or push the custom multi-arch Grafana image: grafana/grafana:<version>
++ the CrimsonGate Oracle datasource + official catalog plugins, all bundled in
+/usr/share/grafana/data/plugins-bundled so the server never needs internet.
+
+Examples:
+  $(basename "$0") build 13.3.2                         # plugins from plugins/default.txt
+  $(basename "$0") build 13.3.2 volkovlabs-echarts-panel marcusolsson-calendar-panel@4.2.4
+  $(basename "$0") push 13.3.2                          # push the OCI tar built above
+  $(basename "$0") all 13.3.2 --no-plugins              # CrimsonGate only, build+push
 
 Modes:
-  build   Build frontend + backend (linux/amd64, linux/arm64) and export multi-arch
-          OCI tarball to \${OCI_TAR} without Harbor access (base/builder images may
-          still be pulled from public registries unless cached). Starts Docker
-          Desktop if needed and stops it at the end ONLY if this script started it.
-  push    Push \${OCI_TAR} to \${FULL_IMAGE} using crane (no Docker Desktop needed),
-          authenticate with Harbor robot credentials, and verify manifest/digests.
+  build   Resolve + download catalog plugins (grafana.com, sha256-verified), build
+          CrimsonGate (frontend + linux/amd64,arm64 backend) and export a multi-arch
+          OCI tarball to \${OCI_TAR}. No registry access needed. Starts Docker Desktop
+          if needed and stops it at the end ONLY if this script started it.
+  push    Push \${OCI_TAR} to \${FULL_IMAGE} with crane (no Docker Desktop needed) and
+          verify the remote index has every platform as a plain image manifest.
   all     Build and push directly via docker buildx (default).
 
+Plugins:
+  PLUGIN[@VERSION]     Catalog plugin id; without @VERSION the newest version whose
+                       grafanaDependency accepts GRAFANA_VERSION is used. A plugin the
+                       base image already bundles (e.g. canvas) is kept unless pinned.
+  When no PLUGIN arguments are given, \${PLUGINS_FILE} is used (one id[@version] per
+  line, # comments). The resolved set is written to build/plugins/plugins.lock,
+  copied next to the OCI tar and baked into the image (/usr/share/grafana/BUNDLED_PLUGINS.*).
+
+Options:
+  --plugins-file FILE  Plugin list file (default: plugins/default.txt)
+  --no-plugins         Bundle CrimsonGate only
+  --registry HOST      Target registry (default: ${REGISTRY})
+  --image-version V    CrimsonGate image version suffix (default: ${IMAGE_VERSION})
+  --tag TAG            Full image tag (default: <grafana>-crimsongate-<image-version>)
+
 Environment overrides:
-  GRAFANA_VERSION      Grafana base version (default: ${GRAFANA_VERSION})
-  IMAGE_VERSION        CrimsonGate image suffix version (default: ${IMAGE_VERSION})
-  REGISTRY             Target registry (default: ${REGISTRY})
-  IMAGE_REPO           Repository path (default: ${IMAGE_REPO})
-  IMAGE_TAG            Image tag (default: ${IMAGE_TAG})
-  PLATFORMS            Target platforms (default: ${PLATFORMS})
-  DIST_IMAGE_DIR       OCI tar output directory outside git (default: ${DIST_IMAGE_DIR})
-  OCI_TAR              Explicit OCI tar path (default: ${OCI_TAR})
-  SECRETS_FILE         Path to lab SECRETS.md (default: ${SECRETS_FILE})
-  HARBOR_ROBOT_USER    Harbor robot username (default: ${HARBOR_ROBOT_USER})
-  HARBOR_ROBOT_SECRET  Harbor robot secret override (reads SECRETS_FILE if unset)
-  LAB_CA_CERT          CA certificate for *.lab.local TLS (default: ${LAB_CA_CERT})
-  CRANE_BIN            Path to crane binary for push mode (default: ${CRANE_BIN})
-  SKIP_LOGIN           Set to 1 to skip registry login
-  BUILDX_BUILDER       Explicit docker buildx builder name
+  GRAFANA_VERSION, IMAGE_VERSION, REGISTRY, IMAGE_REPO (${IMAGE_REPO}), IMAGE_TAG,
+  PLATFORMS (${PLATFORMS}), DIST_IMAGE_DIR (${DIST_IMAGE_DIR}), OCI_TAR,
+  PLUGINS_FILE, PLUGIN_CACHE_DIR, SECRETS_FILE, HARBOR_ROBOT_USER,
+  HARBOR_ROBOT_SECRET (read from SECRETS_FILE if unset), LAB_CA_CERT, CRANE_BIN,
+  SKIP_LOGIN=1, BUILDX_BUILDER
 EOF
 }
 
 MODE="all"
-if [ "$#" -gt 0 ]; then
+PLUGIN_ARGS=()
+NO_PLUGINS=0
+while [ "$#" -gt 0 ]; do
   case "$1" in
-    -h|--help|help)
-      usage
-      exit 0
-      ;;
-    build|push|all)
-      MODE="$1"
-      shift
-      ;;
+    -h|--help|help) usage; exit 0 ;;
+    build|push|all) MODE="$1" ;;
+    --plugins-file) PLUGINS_FILE="${2:?--plugins-file needs a path}"; shift ;;
+    --no-plugins) NO_PLUGINS=1 ;;
+    --registry) REGISTRY="${2:?--registry needs a host}"; shift ;;
+    --image-version) IMAGE_VERSION="${2:?--image-version needs a value}"; shift ;;
+    --tag) IMAGE_TAG="${2:?--tag needs a value}"; shift ;;
+    -*) echo "ERROR: Unknown option: $1" >&2; usage >&2; exit 1 ;;
     *)
-      echo "ERROR: Unknown argument: $1" >&2
-      usage >&2
-      exit 1
+      if [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+        GRAFANA_VERSION="$1"
+      elif [[ "$1" =~ ^[a-z0-9][a-z0-9-]*[a-z0-9](@[0-9][0-9A-Za-z.+-]*)?$ ]]; then
+        PLUGIN_ARGS+=("$1")
+      else
+        echo "ERROR: Not a Grafana version or plugin id: $1" >&2; exit 1
+      fi
       ;;
   esac
-fi
+  shift
+done
 
-if [ "$#" -gt 0 ]; then
-  echo "ERROR: Unexpected extra arguments: $*" >&2
-  usage >&2
-  exit 1
-fi
+IMAGE_TAG="${IMAGE_TAG:-${GRAFANA_VERSION}-crimsongate-${IMAGE_VERSION}}"
+FULL_IMAGE="${REGISTRY}/${IMAGE_REPO}:${IMAGE_TAG}"
+OCI_TAR="${OCI_TAR:-${DIST_IMAGE_DIR}/grafana-custom-${IMAGE_TAG}.oci.tar}"
+PLUGINS_LOCK_COPY="${OCI_TAR%.oci.tar}.plugins.lock"
 
 DOCKER_STARTED_BY_SCRIPT=0
 TMP_FILES=()
@@ -251,7 +269,24 @@ build_plugin_dist() {
   fi
 }
 
+prepare_catalog_plugins() {
+  local args=(--grafana-version "${GRAFANA_VERSION}" --out "${PLUGINS_OUT_DIR}" --cache "${PLUGIN_CACHE_DIR}")
+  if [ "${NO_PLUGINS}" = "1" ]; then
+    echo "==> Catalog plugins: none (--no-plugins)"
+  elif [ "${#PLUGIN_ARGS[@]}" -gt 0 ]; then
+    echo "==> Resolving catalog plugins for Grafana ${GRAFANA_VERSION} (command line)..."
+    args+=("${PLUGIN_ARGS[@]}")
+  elif [ -r "${PLUGINS_FILE}" ]; then
+    echo "==> Resolving catalog plugins for Grafana ${GRAFANA_VERSION} (${PLUGINS_FILE})..."
+    args+=(--plugins-file "${PLUGINS_FILE}")
+  else
+    echo "==> Catalog plugins: none (${PLUGINS_FILE} not found)"
+  fi
+  python3 -I "${SCRIPT_DIR}/resolve-plugins.py" "${args[@]}"
+}
+
 run_mode_build() {
+  prepare_catalog_plugins
   build_plugin_dist
   ensure_docker_running 1
 
@@ -269,6 +304,7 @@ run_mode_build() {
     ${builder_args[@]+"${builder_args[@]}"} \
     --platform "${PLATFORMS}" \
     --build-arg "GRAFANA_VERSION=${GRAFANA_VERSION}" \
+    --build-arg "IMAGE_VERSION=${IMAGE_VERSION}" \
     --output "type=oci,dest=${OCI_TAR}" \
     -t "${FULL_IMAGE}" \
     .
@@ -280,9 +316,12 @@ run_mode_build() {
 
   local sha
   sha="$(shasum -a 256 "${OCI_TAR}" | awk '{print $1}')"
+  cp "${PLUGINS_OUT_DIR}/plugins.lock" "${PLUGINS_LOCK_COPY}"
   echo "==> OCI archive ready:"
-  echo "    Path:   ${OCI_TAR}"
-  echo "    SHA256: ${sha}"
+  echo "    Path:    ${OCI_TAR}"
+  echo "    SHA256:  ${sha}"
+  echo "    Plugins: ${PLUGINS_LOCK_COPY}"
+  echo "    Push:    $(basename "$0") push ${GRAFANA_VERSION} --image-version ${IMAGE_VERSION} [--registry HOST]"
 }
 
 run_mode_push() {
@@ -325,8 +364,18 @@ run_mode_push() {
   trap 'rm -rf "'"${oci_dir}"'"; cleanup' EXIT
   tar -xf "${OCI_TAR}" -C "${oci_dir}"
 
-  echo "==> Pushing multi-arch OCI index from ${OCI_TAR} to ${FULL_IMAGE}..."
-  ${crane_env[@]+"${crane_env[@]}"} "${CRANE_BIN}" push --index "${oci_dir}" "${FULL_IMAGE}"
+  # buildx writes an OCI layout whose index.json holds ONE entry: the multi-arch
+  # image index. `crane push --index` would wrap that in another index (nested
+  # index, which kubelet/containerd cannot resolve by platform). Push the single
+  # entry as-is instead.
+  local entries
+  entries="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["manifests"]))' "${oci_dir}/index.json")"
+  if [ "${entries}" != "1" ]; then
+    echo "ERROR: ${OCI_TAR} index.json has ${entries} entries; expected exactly 1 multi-arch index" >&2
+    exit 1
+  fi
+  echo "==> Pushing multi-arch image index from ${OCI_TAR} to ${FULL_IMAGE}..."
+  ${crane_env[@]+"${crane_env[@]}"} "${CRANE_BIN}" push "${oci_dir}" "${FULL_IMAGE}"
 
   echo "==> Verifying pushed manifest and platform digests..."
   local index_digest manifest_json
@@ -343,13 +392,17 @@ import json, sys
 os_name, arch_name = sys.argv[1], sys.argv[2]
 data = json.load(sys.stdin)
 manifests = data.get("manifests", [])
+image_types = ("application/vnd.oci.image.manifest.v1+json",
+               "application/vnd.docker.distribution.manifest.v2+json")
 ok = any(
-    m.get("platform", {}).get("os") == os_name and m.get("platform", {}).get("architecture") == arch_name
+    m.get("platform", {}).get("os") == os_name
+    and m.get("platform", {}).get("architecture") == arch_name
+    and m.get("mediaType") in image_types
     for m in manifests
 )
 sys.exit(0 if ok else 1)
 ' "${os}" "${arch}"; then
-      echo "ERROR: Remote manifest index for ${FULL_IMAGE} is missing platform ${plat}" >&2
+      echo "ERROR: Remote index for ${FULL_IMAGE} has no image manifest for ${plat} (missing or nested index)" >&2
       exit 1
     fi
     plat_digest="$(${crane_env[@]+"${crane_env[@]}"} "${CRANE_BIN}" digest --platform "${plat}" "${FULL_IMAGE}")"
@@ -360,6 +413,7 @@ sys.exit(0 if ok else 1)
 }
 
 run_mode_all() {
+  prepare_catalog_plugins
   build_plugin_dist
   ensure_docker_running 0
 
@@ -375,6 +429,7 @@ run_mode_all() {
       ${builder_args[@]+"${builder_args[@]}"} \
       --platform "${PLATFORMS}" \
       --build-arg "GRAFANA_VERSION=${GRAFANA_VERSION}" \
+      --build-arg "IMAGE_VERSION=${IMAGE_VERSION}" \
       --push \
       -t "${FULL_IMAGE}" \
       .
