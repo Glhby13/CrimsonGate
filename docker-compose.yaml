@@ -1,20 +1,38 @@
+# Demo-only local stack. Plain `docker compose up -d` (and CI `docker compose pull`)
+# starts ONLY Grafana. Enable at most ONE Oracle profile at a time (enforced by
+# shared loopback port 127.0.0.1:1521 and network alias `oracle`).
+# Validate safely with `docker compose --profile <name> config --quiet` so .env
+# secrets are never printed.
+
+x-oracle-env: &oracle-env
+  ORACLE_PASSWORD: ${ORACLE_PASSWORD:-}
+  CG_PASSWORD: ${CG_PASSWORD:-}
+  RO_PASSWORD: ${RO_PASSWORD:-}
+
 services:
   grafana:
     extends:
       file: .config/docker-compose-base.yaml
       service: grafana
-  # Optional demo database: `docker compose --profile oracle up -d oracle` (needs .env, see
-  # testdata/oracle/README.md). Plain `docker compose up` (CI e2e) only starts Grafana.
-  oracle:
-    profiles: ['oracle']
-    image: gvenzl/oracle-free:23-slim
+
+  oracle-free:
+    profiles: ['oracle', 'oracle-free']
+    image: ${ORACLE_FREE_IMAGE:-gvenzl/oracle-free:23-slim-faststart}
     platform: linux/arm64
+    shm_size: ${ORACLE_SHM_SIZE:-1g}
+    mem_limit: ${ORACLE_MEM_LIMIT:-3g}
     ports:
       - '127.0.0.1:1521:1521'
+      - '127.0.0.1:2484:2484'
+    networks:
+      default:
+        aliases:
+          - oracle
     environment:
-      ORACLE_PASSWORD: ${ORACLE_PASSWORD:-}
-      CG_PASSWORD: ${CG_PASSWORD:-}
-      RO_PASSWORD: ${RO_PASSWORD:-}
+      <<: *oracle-env
+      CG_TARGET_PDB: FREEPDB1
+      CG_ENABLE_TCPS: ${CG_ENABLE_TCPS:-false}
+      CG_TCPS_CLIENT_AUTH: ${CG_TCPS_CLIENT_AUTH:-false}
     healthcheck:
       test: ['CMD-SHELL', 'healthcheck.sh && test -f /tmp/crimsongate-demo-ready']
       interval: 10s
@@ -23,9 +41,176 @@ services:
       retries: 30
     volumes:
       - oracle-data:/opt/oracle/oradata
-      - ./testdata/oracle:/opt/crimsongate-demo:ro
+      - ./testdata/oracle/00_users.sql:/opt/crimsongate-demo/00_users.sql:ro
+      - ./testdata/oracle/01_schema.sql:/opt/crimsongate-demo/01_schema.sql:ro
+      - ./testdata/oracle/02_data.sql:/opt/crimsongate-demo/02_data.sql:ro
+      - ./testdata/oracle/03_modern.sql:/opt/crimsongate-demo/03_modern.sql:ro
+      - ./testdata/oracle/verify.sql:/opt/crimsongate-demo/verify.sql:ro
+      - ./testdata/oracle/tls/wallet:/opt/crimsongate-demo/tls/wallet:ro
       - ./testdata/oracle/init:/container-entrypoint-initdb.d:ro
       - ./testdata/oracle/init:/container-entrypoint-startdb.d:ro
 
+  oracle-xe21:
+    profiles: ['oracle-xe21']
+    image: ${ORACLE_XE21_IMAGE:-gvenzl/oracle-xe:21-slim}
+    platform: linux/amd64
+    shm_size: ${ORACLE_SHM_SIZE:-1g}
+    mem_limit: ${ORACLE_MEM_LIMIT:-3g}
+    ports:
+      - '127.0.0.1:1521:1521'
+      - '127.0.0.1:2484:2484'
+    networks:
+      default:
+        aliases:
+          - oracle
+    environment:
+      <<: *oracle-env
+      CG_TARGET_PDB: XEPDB1
+      CG_ENABLE_TCPS: ${CG_ENABLE_TCPS:-false}
+      CG_TCPS_CLIENT_AUTH: ${CG_TCPS_CLIENT_AUTH:-false}
+    healthcheck:
+      test: ['CMD-SHELL', 'healthcheck.sh && test -f /tmp/crimsongate-demo-ready']
+      interval: 10s
+      timeout: 5s
+      start_period: 240s
+      retries: 30
+    volumes:
+      - oracle-xe21-data:/opt/oracle/oradata
+      - ./testdata/oracle/00_users.sql:/opt/crimsongate-demo/00_users.sql:ro
+      - ./testdata/oracle/01_schema.sql:/opt/crimsongate-demo/01_schema.sql:ro
+      - ./testdata/oracle/02_data.sql:/opt/crimsongate-demo/02_data.sql:ro
+      - ./testdata/oracle/03_modern.sql:/opt/crimsongate-demo/03_modern.sql:ro
+      - ./testdata/oracle/verify.sql:/opt/crimsongate-demo/verify.sql:ro
+      - ./testdata/oracle/tls/wallet:/opt/crimsongate-demo/tls/wallet:ro
+      - ./testdata/oracle/init:/container-entrypoint-initdb.d:ro
+      - ./testdata/oracle/init:/container-entrypoint-startdb.d:ro
+
+  oracle-xe11:
+    profiles: ['oracle-xe11']
+    image: ${ORACLE_XE11_IMAGE:-gvenzl/oracle-xe:11}
+    platform: linux/amd64
+    shm_size: ${ORACLE_SHM_SIZE:-1g}
+    mem_limit: ${ORACLE_MEM_LIMIT:-2g}
+    ports:
+      - '127.0.0.1:1521:1521'
+    networks:
+      default:
+        aliases:
+          - oracle
+    environment:
+      <<: *oracle-env
+      CG_TARGET_PDB: NONE
+    healthcheck:
+      test: ['CMD-SHELL', 'healthcheck.sh && test -f /tmp/crimsongate-demo-ready']
+      interval: 10s
+      timeout: 5s
+      start_period: 180s
+      retries: 30
+    volumes:
+      - oracle-xe11-data:/u01/app/oracle/oradata
+      - ./testdata/oracle/00_users.sql:/opt/crimsongate-demo/00_users.sql:ro
+      - ./testdata/oracle/01_schema.sql:/opt/crimsongate-demo/01_schema.sql:ro
+      - ./testdata/oracle/02_data.sql:/opt/crimsongate-demo/02_data.sql:ro
+      - ./testdata/oracle/03_modern.sql:/opt/crimsongate-demo/03_modern.sql:ro
+      - ./testdata/oracle/verify.sql:/opt/crimsongate-demo/verify.sql:ro
+      - ./testdata/oracle/tls/wallet:/opt/crimsongate-demo/tls/wallet:ro
+      - ./testdata/oracle/init:/container-entrypoint-initdb.d:ro
+      - ./testdata/oracle/init:/container-entrypoint-startdb.d:ro
+
+  # Local-only ARM64 image built via ./testdata/oracle/build-19c-arm64.sh (never push publicly).
+  oracle-19c:
+    profiles: ['oracle-19c']
+    image: ${ORACLE_19C_IMAGE:-crimsongate/oracle-database:19.19.0-ee}
+    platform: linux/arm64
+    shm_size: ${ORACLE_SHM_SIZE:-1g}
+    mem_limit: ${ORACLE_MEM_LIMIT:-3g}
+    ports:
+      - '127.0.0.1:1521:1521'
+      - '127.0.0.1:2484:2484'
+    networks:
+      default:
+        aliases:
+          - oracle
+    environment:
+      <<: *oracle-env
+      ORACLE_PWD: ${ORACLE_PASSWORD:-}
+      ORACLE_SID: ${ORACLE_19C_SID:-ORCLCDB}
+      ORACLE_PDB: ${ORACLE_19C_PDB:-ORCLPDB1}
+      CG_TARGET_PDB: ${ORACLE_19C_PDB:-ORCLPDB1}
+      CG_ENABLE_TCPS: ${CG_ENABLE_TCPS:-false}
+      CG_TCPS_CLIENT_AUTH: ${CG_TCPS_CLIENT_AUTH:-false}
+    healthcheck:
+      test: ['CMD-SHELL', '(/opt/oracle/checkDBStatus.sh || healthcheck.sh) && test -f /tmp/crimsongate-demo-ready']
+      interval: 15s
+      timeout: 10s
+      start_period: 600s
+      retries: 40
+    volumes:
+      - oracle-19c-data:/opt/oracle/oradata
+      - ./testdata/oracle/00_users.sql:/opt/crimsongate-demo/00_users.sql:ro
+      - ./testdata/oracle/01_schema.sql:/opt/crimsongate-demo/01_schema.sql:ro
+      - ./testdata/oracle/02_data.sql:/opt/crimsongate-demo/02_data.sql:ro
+      - ./testdata/oracle/03_modern.sql:/opt/crimsongate-demo/03_modern.sql:ro
+      - ./testdata/oracle/verify.sql:/opt/crimsongate-demo/verify.sql:ro
+      - ./testdata/oracle/tls/wallet:/opt/crimsongate-demo/tls/wallet:ro
+      - ./testdata/oracle/init:/opt/oracle/scripts/setup:ro
+      - ./testdata/oracle/init:/opt/oracle/scripts/startup:ro
+      - ./testdata/oracle/init:/container-entrypoint-initdb.d:ro
+      - ./testdata/oracle/init:/container-entrypoint-startdb.d:ro
+
+  # Oracle Free with TCPS listener on 127.0.0.1:2484 (generate certs first via ./testdata/oracle/tls/gen-certs.sh).
+  oracle-tls:
+    profiles: ['tls']
+    image: ${ORACLE_FREE_IMAGE:-gvenzl/oracle-free:23-slim-faststart}
+    platform: linux/arm64
+    shm_size: ${ORACLE_SHM_SIZE:-1g}
+    mem_limit: ${ORACLE_MEM_LIMIT:-3g}
+    ports:
+      - '127.0.0.1:1521:1521'
+      - '127.0.0.1:2484:2484'
+    networks:
+      default:
+        aliases:
+          - oracle
+    environment:
+      <<: *oracle-env
+      CG_TARGET_PDB: FREEPDB1
+      CG_ENABLE_TCPS: 'true'
+      CG_TCPS_CLIENT_AUTH: ${CG_TCPS_CLIENT_AUTH:-false}
+    healthcheck:
+      test: ['CMD-SHELL', 'healthcheck.sh && test -f /tmp/crimsongate-demo-ready && test -f /tmp/crimsongate-tcps-ready']
+      interval: 10s
+      timeout: 5s
+      start_period: 180s
+      retries: 30
+    volumes:
+      - oracle-data:/opt/oracle/oradata
+      - ./testdata/oracle/00_users.sql:/opt/crimsongate-demo/00_users.sql:ro
+      - ./testdata/oracle/01_schema.sql:/opt/crimsongate-demo/01_schema.sql:ro
+      - ./testdata/oracle/02_data.sql:/opt/crimsongate-demo/02_data.sql:ro
+      - ./testdata/oracle/03_modern.sql:/opt/crimsongate-demo/03_modern.sql:ro
+      - ./testdata/oracle/verify.sql:/opt/crimsongate-demo/verify.sql:ro
+      - ./testdata/oracle/tls/wallet:/opt/crimsongate-demo/tls/wallet:ro
+      - ./testdata/oracle/init:/container-entrypoint-initdb.d:ro
+      - ./testdata/oracle/init:/container-entrypoint-startdb.d:ro
+
+  alert-webhook:
+    profiles: ['alert-webhook']
+    image: ${ALERT_WEBHOOK_IMAGE:-python:3.12-alpine}
+    ports:
+      - '127.0.0.1:${ALERT_WEBHOOK_PORT:-8088}:8080'
+    command: ['python3', '/app/webhook_receiver.py']
+    volumes:
+      - ./testdata/oracle/webhook:/app:ro
+    healthcheck:
+      test: ['CMD', 'python3', '-c', "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 5
+
 volumes:
   oracle-data:
+  oracle-xe21-data:
+  oracle-xe11-data:
+  oracle-19c-data:

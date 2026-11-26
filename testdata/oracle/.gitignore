@@ -1,0 +1,9 @@
+# Generated self-signed TLS test certificates, private keys, and wallets (never commit)
+tls/certs/
+tls/wallet/
+*.pem
+*.key
+*.p12
+*.sso
+.p12-pass
+__pycache__/

@@ -13,7 +13,9 @@ import (
 )
 
 const (
-	maxCellBytes    = 1024 * 1024
+	maxCellBytes = 1024 * 1024
+	// maxFrameBytes bounds the text retained for one frame across all cells.
+	maxFrameBytes   = 64 * 1024 * 1024
 	truncatedSuffix = "…[truncated]"
 )
 
@@ -218,9 +220,14 @@ func readFrame(rows *sql.Rows, ref string, maxRows int) (*data.Frame, error) {
 	}
 	count := 0
 	cellTruncated := false
+	textBytes := 0
 	for rows.Next() {
 		if count >= maxRows {
 			frame.Meta = &data.FrameMeta{Notices: []data.Notice{{Severity: data.NoticeSeverityWarning, Text: fmt.Sprintf("Result truncated at maxRows=%d", maxRows)}}}
+			break
+		}
+		if textBytes >= maxFrameBytes {
+			frame.Meta = &data.FrameMeta{Notices: []data.Notice{{Severity: data.NoticeSeverityWarning, Text: fmt.Sprintf("Result truncated after %d bytes of text data", maxFrameBytes)}}}
 			break
 		}
 		if err := rows.Scan(dest...); err != nil {
@@ -233,6 +240,11 @@ func readFrame(rows *sql.Rows, ref string, maxRows int) (*data.Frame, error) {
 			}
 			if truncated {
 				cellTruncated = true
+			}
+			if f := frame.Fields[i]; f.Len() > 0 {
+				if s, ok := f.At(f.Len() - 1).(*string); ok && s != nil {
+					textBytes += len(*s)
+				}
 			}
 		}
 		count++
@@ -260,7 +272,8 @@ func fillTimeGrid(frame *data.Frame, step time.Duration, fill *data.FillMissing,
 	}
 	ti := -1
 	for i, f := range frame.Fields {
-		if f.Type() == data.FieldTypeNullableTime {
+		// LongToWide emits a non-nullable time field; wide input keeps it nullable.
+		if f.Type().Time() {
 			ti = i
 			break
 		}
@@ -268,12 +281,23 @@ func fillTimeGrid(frame *data.Frame, step time.Duration, fill *data.FillMissing,
 	if ti < 0 {
 		return frame, nil
 	}
-	first, ok := frame.Fields[ti].At(0).(*time.Time)
-	if !ok || first == nil {
+	timeAt := func(row int) *time.Time {
+		v, ok := frame.Fields[ti].ConcreteAt(row)
+		if !ok {
+			return nil
+		}
+		t, ok := v.(time.Time)
+		if !ok {
+			return nil
+		}
+		return &t
+	}
+	first := timeAt(0)
+	if first == nil {
 		return nil, fmt.Errorf("time series cannot have null timestamps")
 	}
-	last, ok := frame.Fields[ti].At(frame.Rows() - 1).(*time.Time)
-	if !ok || last == nil {
+	last := timeAt(frame.Rows() - 1)
+	if last == nil {
 		return nil, fmt.Errorf("time series cannot have null timestamps")
 	}
 	if last.Sub(*first)%step != 0 {
@@ -289,7 +313,7 @@ func fillTimeGrid(frame *data.Frame, step time.Duration, fill *data.FillMissing,
 	for _, f := range frame.Fields {
 		n := data.NewField(f.Name, f.Labels, []*float64{})
 		switch f.Type() {
-		case data.FieldTypeNullableTime:
+		case data.FieldTypeNullableTime, data.FieldTypeTime:
 			n = data.NewField(f.Name, f.Labels, []*time.Time{})
 		case data.FieldTypeNullableInt64:
 			n = data.NewField(f.Name, f.Labels, []*int64{})
@@ -305,7 +329,7 @@ func fillTimeGrid(frame *data.Frame, step time.Duration, fill *data.FillMissing,
 	for bucket := *first; !bucket.After(*last); bucket = bucket.Add(step) {
 		var actual *time.Time
 		if row < frame.Rows() {
-			actual, _ = frame.Fields[ti].At(row).(*time.Time)
+			actual = timeAt(row)
 			if actual == nil || actual.Before(bucket) {
 				return nil, fmt.Errorf("time series must be sorted and use aligned buckets")
 			}

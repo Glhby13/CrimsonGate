@@ -20,6 +20,9 @@ Instant Client needed) and a SQL editor with a visual query builder.
 - **Alerting**: backend data source, so queries run in Grafana alert rules.
 - **Connections**: service name, SID or full TNS descriptor; TCPS (TLS) with CA / client
   certificates; connection pool, query timeout and row limit settings.
+- **Local integration harness**: serial Oracle 11g/19c/21c/26ai Compose profiles,
+  seeded read-only fixtures, TCPS verification and `mage integration` (see
+  [testdata/oracle](testdata/oracle/README.md)). Full live matrix validation is in progress.
 - **Safety**: passwords and certificates are stored in Grafana's encrypted `secureJsonData`;
   read-only user recommended; row and time limits enforced in the backend.
 
@@ -30,6 +33,12 @@ Instant Client needed) and a SQL editor with a visual query builder.
 | Grafana | **13.x** today (`grafanaDependency >= 13.0.0`, built and tested on 13.3.2). Support for **10.4 LTS – 12.x** is planned for a later beta; until then older versions are not supported. |
 | Oracle Database | 11gR2 (11.2) and later: 12c, 18c, 19c, 21c, 23ai / 26ai. Row limiting uses `FETCH FIRST` on 12c+ and `ROWNUM` on 11g. |
 | Grafana server OS/arch | Linux `amd64` and `arm64` (backend binaries `gpx_crimsongate_linux_*`). |
+
+Oracle behaviour notes:
+
+- On 23ai / 26ai, SQL `BOOLEAN` columns are returned as numbers (`1`, `0`, or `NULL`), because the server converts them for the driver's protocol level.
+- A query result keeps about 64 MiB of text (a soft limit: the row that crosses it is kept, then the result is truncated with a notice). A query fails if one fetch batch holds more than 128 MiB of LOB data; select fewer LOB columns or use `DBMS_LOB.SUBSTR`.
+- Empty `CLOB` / `BLOB` values stay distinct from `NULL`. LOB values are read through locators, which adds one database round trip per LOB value, so avoid selecting LOB columns over many rows.
 
 ## Installation
 
@@ -193,3 +202,13 @@ Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Includes a modi
 
 "Grafana" and "Oracle" are trademarks of their respective owners. CrimsonGate is an independent
 project, not affiliated with or endorsed by Grafana Labs or Oracle Corporation.
+
+## Important change history
+
+- 2026-11-27 (0.4.0-beta): Grafana 10.4 support, Oracle 11g/19c/21c/26ai integration suite, result memory limits.
+- 2026-11-26: fixed `$__timeGroup` fill modes and empty-LOB handling
+  (`LOB FETCH=STREAM` plus vendored go-ora Patch 4).
+- 2026-11-26 (unreleased): added the serial Oracle integration harness and TCPS
+  fixtures. Oracle containers mount only seed SQL and the test wallet; host CA
+  and client private keys remain outside container mounts. Grafana 10.4.7 build
+  baseline and expanded compatibility tests are under validation.

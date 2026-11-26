@@ -1,4 +1,4 @@
-import React, { ChangeEvent, useEffect, useMemo, useState } from 'react';
+import React, { FormEvent, useEffect, useMemo, useState } from 'react';
 import { DataSourcePluginOptionsEditorProps, SelectableValue } from '@grafana/data';
 import { ConfigSection, ConfigSubSection, DataSourceDescription } from '@grafana/plugin-ui';
 import { Alert, Divider, Field, Input, RadioButtonGroup, SecretInput, SecretTextArea, TextArea } from '@grafana/ui';
@@ -52,13 +52,13 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
   const setJson = <K extends keyof OracleOptions>(key: K, value: OracleOptions[K]) =>
     onOptionsChange({ ...options, jsonData: { ...options.jsonData, [key]: value } });
 
-  const onText = (key: keyof OracleOptions) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+  const onText = (key: keyof OracleOptions) => (e: FormEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setJson(key, e.currentTarget.value as never);
 
-  const onNumber = (key: keyof OracleOptions) => (e: ChangeEvent<HTMLInputElement>) =>
+  const onNumber = (key: keyof OracleOptions) => (e: FormEvent<HTMLInputElement>) =>
     setJson(key, parseIntInput(e.currentTarget.value) as never);
 
-  const setSecret = (key: SecureKey) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+  const setSecret = (key: SecureKey) => (e: FormEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     onOptionsChange({ ...options, secureJsonData: { ...secureJsonData, [key]: e.currentTarget.value } });
 
   const resetSecret = (key: SecureKey) => () =>

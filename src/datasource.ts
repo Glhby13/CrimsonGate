@@ -30,7 +30,14 @@ import {
 import { lastValueFrom, map, Observable } from 'rxjs';
 
 import { getOracleCompletionProvider, ORACLE_FUNCTIONS } from './sql/completion';
-import { parseMajorVersion, quoteIdentifierIfNeeded, quoteLiteral, toOracleRawSql, toWireFormat } from './sql/oracle';
+import {
+  escapeLiteral,
+  parseMajorVersion,
+  quoteIdentifierIfNeeded,
+  quoteLiteral,
+  toOracleRawSql,
+  toWireFormat,
+} from './sql/oracle';
 import { ColumnInfo, OracleOptions, OracleQuery } from './types';
 import { OracleVariableSupport } from './variables';
 
@@ -94,6 +101,19 @@ export class CrimsonGateDataSource extends SqlDatasource {
     templateSrv: TemplateSrv = getTemplateSrv()
   ) {
     super(instanceSettings as unknown as DataSourceInstanceSettings<SQLOptions>, templateSrv);
+    // Override plugin-ui@0.16.1's interpolateVariable so single-value strings escape embedded quotes (`'` -> `''`).
+    this.interpolateVariable = (value, variable) => {
+      if (typeof value === 'string') {
+        return variable?.multi || variable?.includeAll ? this.getQueryModel().quoteLiteral(value) : escapeLiteral(value);
+      }
+      if (typeof value === 'number') {
+        return value;
+      }
+      if (Array.isArray(value)) {
+        return value.map((v) => this.getQueryModel().quoteLiteral(String(v))).join(',');
+      }
+      return value;
+    };
     const user = instanceSettings.jsonData?.user;
     // Oracle's default schema is the connecting user's schema (unquoted names are upper case).
     // Kept separate from `this.dataset`: plugin-ui treats a preset dataset as the ONLY selectable
@@ -168,7 +188,6 @@ export class CrimsonGateDataSource extends SqlDatasource {
         }));
       },
       validateQuery: (query: SQLQuery) => Promise.resolve({ query, error: '', isError: false, isValid: true }),
-      // eslint-disable-next-line @typescript-eslint/no-deprecated -- DB.dsID requires the numeric id
       dsID: () => this.id,
       lookup: async (path?: string) => {
         if (!path) {
@@ -209,6 +228,11 @@ export class CrimsonGateDataSource extends SqlDatasource {
 
   filterQuery(query: SQLQuery): boolean {
     return !query.hide && !!query.rawSql?.trim();
+  }
+
+  /** Preserve Oracle doubled single-quote escapes (`''`); plugin-ui@0.16.1's base `clean` strips `''` -> `'`. */
+  clean(value: string): string {
+    return value;
   }
 
   applyTemplateVariables(target: SQLQuery, scopedVars: ScopedVars): SQLQuery {

@@ -13,7 +13,7 @@ The USERS tablespace must exist and have about 30 MB available per owner.
 On 11g XE connect to database service XE. On 19c connect to your **target PDB**;
 on 21c XE use XEPDB1; on Free use FREEPDB1. Never create these local users in CDB$ROOT.
 The same base SQL runs on each version; it uses explicit IDs, no identity columns,
-native JSON or SQL BOOLEAN. `03_modern.sql` uses dynamic SQL and skips versions <23.
+native JSON or SQL BOOLEAN. `03_modern.sql` uses dynamic SQL to load native `JSON` on 21c+ and `BOOLEAN`+`JSON` on 23ai+, skipping versions <21.
 Actual execution on older releases remains a separate compatibility test.
 
 From this directory, connect first (SQL*Plus prompts for the admin password):
@@ -60,7 +60,7 @@ DDL commits implicitly. If a load fails, fix the cause and run the sequence agai
 | GRAFANA_RO.SERVER_METRICS | Private synonym for the metrics table |
 | CG_METRICS.TYPE_ZOO | 3, including all-NULL payload and negative numbers |
 | CG_METRICS.SLOW_QUERY | Bounded 100-million-term Cartesian aggregate for timeout tests |
-| CG_METRICS.MODERN_TYPES | Optional 23+ BOOLEAN and JSON, including NULL row |
+| CG_METRICS.MODERN_TYPES | Optional 21c+ native JSON and 23ai+ BOOLEAN, including NULL row |
 
 TYPE_ZOO covers NUMBER integer/decimal, BINARY_FLOAT/DOUBLE, VARCHAR2/NVARCHAR2,
 CHAR/NCHAR, CLOB/NCLOB/BLOB/RAW, DATE, TIMESTAMP(6), both timezone timestamp
@@ -88,54 +88,93 @@ is no guaranteed sleep duration or DBMS_LOCK grant. Never poll this view in pane
 Cleanup as SYSDBA/admin: `@99_drop.sql` idempotently drops **all four accounts and
 every object they own**. Disconnect demo users first; it does not kill sessions.
 
-## Apple Silicon local Docker
+## OrbStack / Apple Silicon local Docker profiles
 
-Based on the [gvenzl Oracle Free image](https://github.com/gvenzl/oci-oracle-free),
-whose 23.5+ images support ARM64. The compose service uses `23-slim`, native ARM64,
-persistent `oracle-data`, a database+fixture healthcheck and localhost-only 1521.
-The existing Grafana service is unchanged. Only the oracle service needs starting:
+Plain `docker compose up -d` and `docker compose pull` (used by CI e2e) start **only**
+`grafana` (`GRAFANA_IMAGE` / `GRAFANA_VERSION` select 10.4.x–13.3.x). All Oracle and
+auxiliary containers live behind explicit profiles, bind only to loopback (`127.0.0.1`),
+and share the compose network alias `oracle` + host port `127.0.0.1:1521` so **only one
+Oracle database can run at a time** (~2–3 GB RAM each):
+
+| Profile | Service | Image / Platform | Service / SID | Notes |
+| --- | --- | --- | --- | --- |
+| *(default)* | `grafana` | `grafana/${GRAFANA_IMAGE}:${GRAFANA_VERSION}` | — | Only service started by plain `docker compose up -d` |
+| `oracle` / `oracle-free` | `oracle-free` | `gvenzl/oracle-free:23-slim-faststart` (`linux/arm64`) | `FREEPDB1` | Native ARM64 23ai/26ai Free (includes `MODERN_TYPES`) |
+| `oracle-xe21` | `oracle-xe21` | `gvenzl/oracle-xe:21-slim` (`linux/amd64`) | `XEPDB1` | Runs via OrbStack Rosetta (`shm_size: 1g`); fallback VM `oracle-legacy` `:1523` |
+| `oracle-xe11` | `oracle-xe11` | `gvenzl/oracle-xe:11` (`linux/amd64`) | `XE` | Runs via OrbStack Rosetta (`ORACLE_BASE=/u01/app/oracle`, non-CDB, passwords <=30 chars); fallback VM `oracle-legacy` `:1521` |
+| `oracle-19c` | `oracle-19c` | `crimsongate/oracle-database:19.19.0-ee` (`linux/arm64`) | `ORCLPDB1` | Local-only build via `./testdata/oracle/build-19c-arm64.sh`; fallback VM `oracle-legacy` `:1522` |
+| `tls` | `oracle-tls` | `gvenzl/oracle-free:23-slim-faststart` (`linux/arm64`) | `FREEPDB1` | Enables TCPS on `127.0.0.1:2484` + auto-login wallet (generate certs first) |
+| `alert-webhook` | `alert-webhook` | `python:3.12-alpine` | — | Local webhook receiver on `127.0.0.1:8088` (`http://alert-webhook:8080` in compose) |
+
+Setup and validate without printing expanded `.env` secrets:
 
 ```sh
 cd CrimsonGate   # repository root
 cp testdata/oracle/.env.example .env
 chmod 600 .env
-# Fill all three values locally; do not commit .env or print it in logs.
-docker info
-docker compose --profile oracle config --quiet
-docker compose --profile oracle up -d oracle
-docker compose ps oracle
+# Fill ORACLE_PASSWORD, CG_PASSWORD, RO_PASSWORD locally (12-30 chars so 11g XE also works).
+# Never commit .env or run plain `docker compose config` in shared logs.
+docker compose config --quiet
+docker compose --profile oracle-free config --quiet
+docker compose --profile oracle-free up -d oracle-free
+docker compose --profile oracle-free ps
 ```
 
-The repository-root `.env` is ignored by git. `ORACLE_PASSWORD` configures SYS/SYSTEM;
-`CG_PASSWORD` supplies `&cg_password`, and `RO_PASSWORD` supplies `&ro_password`.
-There are no default passwords. The init shell selects FREEPDB1 before running
-00–03; it passes secrets through SQL*Plus stdin without command echo. A persistent
-completion marker prevents reloads on restart. Health goes green only after init.
-Do not share `docker inspect`/`docker compose config` output: container environment
-variables contain local credentials; use `config --quiet` for validation.
-
-Verify as GRAFANA_RO without putting the password in process arguments/history:
+`init/10-demo.sh` detects non-CDB 11g (`XE`) vs multitenant PDBs (`FREEPDB1`, `XEPDB1`,
+`ORCLPDB1`), writes its completion marker to `${ORACLE_BASE}/oradata/.crimsongate-demo-ready`,
+and passes credentials over SQL*Plus stdin without echo. Switch Oracle versions by stopping
+the active Oracle profile before starting the next one:
 
 ```sh
-docker compose exec -T oracle bash -c 'export NLS_LANG=.AL32UTF8; sqlplus -s /nolog <<SQL
-SET ECHO OFF VERIFY OFF
-WHENEVER SQLERROR EXIT SQL.SQLCODE
-CONNECT GRAFANA_RO/"${RO_PASSWORD}"@//localhost:1521/FREEPDB1
-@/opt/crimsongate-demo/verify.sql
-EXIT
-SQL'
+./testdata/oracle/verify-container.sh oracle-free
+docker compose --profile oracle-free stop oracle-free
+
+docker compose --profile oracle-xe11 up -d oracle-xe11
+./testdata/oracle/verify-container.sh oracle-xe11
 ```
 
-Host go-ora DSN (replace `<pw>` locally):
-`oracle://GRAFANA_RO:<pw>@localhost:1521/FREEPDB1`.
-From the Grafana compose network use host `oracle` instead of `localhost`.
+Host `go-ora` DSNs (replace `<pw>` locally):
+- Free / TLS TCP: `oracle://GRAFANA_RO:<pw>@127.0.0.1:1521/FREEPDB1`
+- 21c XE: `oracle://GRAFANA_RO:<pw>@127.0.0.1:1521/XEPDB1`
+- 19c EE: `oracle://GRAFANA_RO:<pw>@127.0.0.1:1521/ORCLPDB1`
+- 11g XE: `oracle://GRAFANA_RO:<pw>@127.0.0.1:1521/XE`
+
+From the Grafana compose network, every active Oracle service is reachable at host `oracle`.
+
+### Local Oracle 19c ARM64 image build & fallback
+
+Oracle 19c (`19.19.0` EE ARM64) is never pushed to any public registry. Check the plan and
+verify the local installer SHA-256 before building:
+
+```sh
+./testdata/oracle/build-19c-arm64.sh --plan
+./testdata/oracle/build-19c-arm64.sh --verify
+./testdata/oracle/build-19c-arm64.sh --build
+```
+
+If local OL8 ARM64 build or first-boot DBCA is unsuitable, fall back to the `oracle-legacy`
+VM (`192.168.128.13`: 11g `:1521/XE`, 19c `:1522/ORCLPDB1`, 21c `:1523/XEPDB1`).
+
+### Local TCPS (port 2484) & alert webhook helpers
+
+Generate gitignored self-signed certificates (`ca.pem`, `wrong-ca.pem` for negative tests,
+`server.pem`/`server.p12` with SANs for `localhost`/`127.0.0.1`/`oracle*`, and `client.pem`/`client.key`
+for mTLS) before starting the `tls` profile or setting `CG_ENABLE_TCPS=true`:
+
+```sh
+./testdata/oracle/tls/gen-certs.sh
+docker compose --profile tls up -d oracle-tls
+```
+
+Start the local alert webhook receiver (`GET /healthz`, `POST /webhook`, `GET /requests`,
+`DELETE /requests`) with `docker compose --profile alert-webhook up -d alert-webhook`.
 
 Changing `.env` does not rotate existing persisted users. To reload fixture data,
-run 01/02/03 as SYS in FREEPDB1 manually. For a completely fresh database, remove
-**only the Oracle container and its named volume** after checking the volume name;
-this erases the local database. Do not run project-wide `down -v` when other dev
+run 01/02/03 as SYS in the target DB/PDB manually. For a completely fresh database, remove
+**only that Oracle service's container and named volume** (`oracle-data`, `oracle-xe21-data`,
+`oracle-xe11-data`, or `oracle-19c-data`). Do not run project-wide `down -v` when other dev
 services have data. An init failure leaves health red; review the error, fix it,
-and restart Oracle to retry the idempotent loader.
+and restart the Oracle container to retry the idempotent loader.
 
 ## Operational notes
 
@@ -147,6 +186,13 @@ and restart Oracle to retry the idempotent loader.
 
 ## Important change history
 
+- 2026-11-26: restrict Oracle bind mounts to seed/verification SQL and the test wallet; remove PKCS12 staging fallback and retain host CA/client keys outside container mounts.
+
+- 2026-11-26: Added OrbStack Docker Compose profiles (`oracle-free`, `oracle-xe21`,
+  `oracle-xe11`, `oracle-19c`, `tls`, `alert-webhook`), multi-version `init/10-demo.sh`
+  (`XE` non-CDB + `FREEPDB1`/`XEPDB1`/`ORCLPDB1` PDBs, `${ORACLE_BASE}/oradata` marker),
+  NLS-safe `02_data.sql`, TCPS 2484 wallet/certificate helpers, `verify-container.sh`,
+  and local 19c ARM64 build plan (`build-19c-arm64.sh`).
 - 2026-11-25: Added portable 11g-compatible base fixtures, optional modern types,
   read-only grants and native ARM64 Oracle dev service with automatic PDB load.
 
@@ -156,3 +202,12 @@ and GRAFANA_RO verification passed (100 rows per business table, 507 metrics,
 3 type rows, 2 modern rows). Unicode/emoji, all base type selections, view/synonym,
 NULL values and rejected INSERT were checked. 11gR2, 19c and 21c were reviewed for
 base-SQL compatibility but were not executed in this local verification.
+
+### TCPS mount boundary
+
+Oracle containers mount only the seed SQL files, verification SQL, init scripts, and
+`tls/wallet`. Host `tls/certs` (including the CA and client private keys) is never
+mounted into Oracle containers. The auto-login `cwallet.sso` contains the test server
+private key in an obfuscated form and is intentionally readable by the container
+Oracle user; use this fixture only for local self-signed testing. PKCS12 staging is
+not supported; regenerate `cwallet.sso` with `gen-certs.sh` if missing.

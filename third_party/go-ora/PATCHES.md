@@ -71,3 +71,10 @@ We stay on `v2.9.0` rather than upgrading to `v3.0.1` because `v3.0.1` currently
   TIME ZONE case uses a fixed `+00:00` zone instead of `time.Local`, and the remaining TIMESTAMP /
   `NullTimeStamp` assertions are skipped as stale upstream expectations.
 
+## Patch 4 — Keep empty LOBs distinct from NULL in `STREAM` mode (`command.go`, `parameter.go`, `lob.go`, `network/session.go`)
+- **Why:** `LOB FETCH=INLINE` (driver default) defines CLOB/BLOB as `LONG`/`LONG RAW`, where `EMPTY_CLOB()`/`EMPTY_BLOB()` arrive identical to NULL. CrimsonGate now connects with `LOB FETCH=STREAM` (one extra round trip per LOB value).
+- `decodePrim`: a LOB with a valid locator and no data returns `""` / `[]byte{}`.
+- In `STREAM` mode the `MAX JSON BYTES` budget covers every CLOB/BLOB column. CLOB amounts are characters, so the wire byte cap is 4x (UTF-16 data from variable-width charsets); without this, large NCLOB values were cut early without a truncation notice. This supersedes the note above that non-JSON LOBs keep `maxReadBytes == 0` (still true in `INLINE` mode).
+- `ReadClrInto`: after 256 KiB, grows once when the remaining budget is at most 2 MiB.
+- Batch memory budget (`lob_budget.go`, `command.go`): in `STREAM` mode with `MAX JSON BYTES`, `fetch` sizes follow-up batches by worst-case LOB content (16 MiB per batch, at least one row) instead of the 86-byte locator, and `decodePrim` fails the query when one batch retains more than 128 MiB of LOB content (this also covers the 25-row prefetch batch). Tests: `lob_budget_test.go`.
+- Covered by CrimsonGate's live integration suite (`mage integration`, `LargeLOBsOver64KiB`).

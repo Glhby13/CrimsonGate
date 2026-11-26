@@ -620,8 +620,14 @@ func (par *ParameterInfo) decodePrimValue(conn *Connection, temporaryLobs *[][]b
 			connection:    conn,
 			charsetID:     par.CharsetID,
 		}
-		if par.DataType == OCIBlobLocator && par.IsJson && conn != nil && conn.connOption != nil && conn.connOption.MaxJsonBytes > 0 {
+		// STREAM mode reads every LOB through its locator, so the byte budget must
+		// cover all LOB columns (not only JSON) to avoid unbounded reads.
+		if conn != nil && conn.connOption != nil && conn.connOption.MaxJsonBytes > 0 &&
+			(conn.connOption.Lob == configurations.STREAM || (par.DataType == OCIBlobLocator && par.IsJson)) {
 			lob.maxReadBytes = conn.connOption.MaxJsonBytes
+			if par.DataType == OCIClobLocator {
+				lob.maxWireBytes = 4 * conn.connOption.MaxJsonBytes
+			}
 		}
 		if lob.isTemporary() {
 			*temporaryLobs = append(*temporaryLobs, locator)

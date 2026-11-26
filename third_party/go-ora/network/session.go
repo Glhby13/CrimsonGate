@@ -1867,6 +1867,11 @@ func (session *Session) GetClrLimited(maxBytes int64) (output []byte, err error)
 	return tempBuffer.Bytes(), nil
 }
 
+const (
+	largeClrBytes   = 256 * 1024
+	maxClrGrowBytes = 2 * 1024 * 1024
+)
+
 // ReadClrInto reads a variable-length CLR byte array directly into dst, writing
 // at most maxBytes additional bytes (maxBytes < 0 is unlimited; maxBytes == 0
 // drains without writing) and discarding any remaining wire bytes in 32 KiB steps.
@@ -1898,6 +1903,12 @@ func (session *Session) ReadClrInto(dst *bytes.Buffer, maxBytes int64) error {
 					if int64(len(chunk)) > remaining {
 						chunk = chunk[:remaining]
 					}
+				}
+				// Once a value proves large, allocate the rest of a modest budget
+				// at once instead of doubling (and copying) repeatedly.
+				if dst.Len() >= largeClrBytes && dst.Len()+len(chunk) > dst.Cap() &&
+					maxBytes > written && maxBytes-written <= maxClrGrowBytes {
+					dst.Grow(int(maxBytes - written))
 				}
 				dst.Write(chunk)
 				written += int64(len(chunk))

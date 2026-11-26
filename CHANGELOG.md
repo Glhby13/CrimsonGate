@@ -5,6 +5,16 @@ custom Grafana image is `harbor.../grafana-custom:<grafana>-crimsongate-<MAJOR.M
 
 ## Unreleased
 
+## 0.4.0-beta (2026-11-27)
+
+- Memory limits: one query result keeps at most 64 MiB of text (truncated with a notice), and a fetch batch holding more than 128 MiB of LOB content fails with a clear error.
+- Fix: `$__timeGroup` fill modes (`NULL`, `previous`, value) now add missing buckets after long-to-wide conversion.
+- Fix: empty `CLOB`/`BLOB` values are returned as empty instead of `NULL` (LOB columns now use locator-based fetch).
+- Note: on Oracle 23ai/26ai, SQL `BOOLEAN` is returned as numeric `1`/`0`/`NULL`, because the server converts it for the driver's protocol level.
+- Build frontend against Grafana 10.4.7 and plugin-ui 0.16.1; preserve Oracle variable quote escaping. Expanded Grafana compatibility validation is in progress.
+- Add serial local Oracle 11g/19c/21c/26ai profiles, portable seed fixtures, and a required-target live Go integration suite (`mage integration`).
+- Add test-only TCPS wallet generation with private stdin transport; Oracle mounts exclude host CA/client private keys and require a prebuilt auto-login wallet.
+
 - E2E tests rewritten for CrimsonGate's config and query editors (connection fields, connection-type switching, Save & test validation error, builder/code modes); they no longer need an Oracle database, so they run in CI against every Grafana version in the matrix.
 - go-ora: `getStrConv` returns an error instead of a nil converter; the vendored upstream `TestEncodeValue` is deterministic (fixed time zone) and its stale TIMESTAMP expectations are skipped.
 - Repository hygiene: local AI-assistant files (`.claude/`, `.codex/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) are no longer tracked and are git-ignored; authoring-tool headers removed from sources and test data.

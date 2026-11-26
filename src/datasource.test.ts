@@ -61,6 +61,41 @@ describe('CrimsonGateDataSource', () => {
     expect(q.rawSql).toBe("WHERE C = 'o''r' AND N = 5");
   });
 
+  it('preserves existing Oracle doubled single-quote literals in rawSql', () => {
+    const q = ds.applyTemplateVariables({ refId: 'A', rawSql: "SELECT 'O''Brien' AS NAME FROM DUAL" }, {});
+    expect(q.rawSql).toBe("SELECT 'O''Brien' AS NAME FROM DUAL");
+  });
+
+  it('escapes single quotes in $__searchFilter during metricFindQuery', async () => {
+    const runMetaSpy = jest.spyOn(ds as unknown as { runMeta: jest.Mock }, 'runMeta').mockResolvedValue(undefined);
+    try {
+      const scopedDs = new CrimsonGateDataSource(settings, {
+        replace: (target?: string, sv?: ScopedVars, format?: Formatter) =>
+          (target ?? '').replace(/\$(\w+)/g, (m, name: string) => {
+            const v = sv?.[name];
+            if (!v) {
+              return m;
+            }
+            return String(format ? format(v.value, v) : v.value);
+          }),
+        containsTemplate: () => true,
+        getVariables: () => [],
+        updateTimeRange: () => {},
+      } as unknown as TemplateSrv);
+      jest.spyOn(scopedDs as unknown as { runMeta: jest.Mock }, 'runMeta').mockResolvedValue(undefined);
+      await scopedDs.metricFindQuery("SELECT NAME FROM T WHERE NAME LIKE '$__searchFilter'", {
+        searchFilter: "O'Brien",
+      });
+      expect((scopedDs as unknown as { runMeta: jest.Mock }).runMeta).toHaveBeenCalledWith(
+        "SELECT NAME FROM T WHERE NAME LIKE 'O''Brien%'",
+        'tempvar',
+        undefined
+      );
+    } finally {
+      runMetaSpy.mockRestore();
+    }
+  });
+
   it('sends the backend string format', () => {
     expect(ds.applyTemplateVariables({ refId: 'A', rawSql: 'x', format: QueryFormat.Timeseries }, {}).format).toBe(
       'time_series'

@@ -601,18 +601,8 @@ func (stmt *Stmt) getExeOption() int {
 func (stmt *defaultStmt) fetch(resultSet *ResultSet) error {
 	if stmt._noOfRowsToFetch == 25 {
 		// m_maxRowSize = m_maxRowSize + m_numOfLOBColumns * Math.Max(86, 86 + (int) lobSize) + m_numOfLONGColumns * Math.Max(2, longSize) + m_numOfBFileColumns * 86;
-		maxRowSize := 0
-		for _, col := range stmt.columns {
-			if col.isLobType() {
-				maxRowSize += 86
-			} else if col.isLongType() {
-				maxRowSize += 2
-			} else {
-				maxRowSize += col.MaxLen
-			}
-		}
-		if maxRowSize > 0 {
-			stmt._noOfRowsToFetch = (0x20000 / maxRowSize) + 1
+		if rows := fetchRowCount(stmt.columns, stmt.connection.connOption); rows > 0 {
+			stmt._noOfRowsToFetch = rows
 		}
 		stmt.connection.tracer.Printf("Fetch Size Calculated: %d", stmt._noOfRowsToFetch)
 	}
@@ -2083,6 +2073,7 @@ func (stmt *Stmt) _query() (*DataSet, error) {
 func (stmt *defaultStmt) decodePrim(resultSet *ResultSet) error {
 	var err error
 	// convert from go-ora primitives to sql primitives
+	batch := lobBatch{enabled: stmt.connection != nil && lobBudgetActive(stmt.connection.connOption)}
 	for rowIndex, row := range resultSet.rows {
 		for colIndex, col := range stmt.columns {
 			if row == nil {
@@ -2101,6 +2092,9 @@ func (stmt *defaultStmt) decodePrim(resultSet *ResultSet) error {
 					return err
 				}
 				resultSet.rows[rowIndex][colIndex] = val.Data
+				if err = batch.add(int(val.lob.data.Len())); err != nil {
+					return err
+				}
 			case Lob:
 				if col.DataType == OCIClobLocator {
 					tempString := sql.NullString{String: "", Valid: false}
@@ -2108,8 +2102,13 @@ func (stmt *defaultStmt) decodePrim(resultSet *ResultSet) error {
 					if err != nil {
 						return err
 					}
-					if tempString.Valid {
+					// A NULL column never reaches here (it decodes to nil), so a
+					// valid locator with no data is an empty, non-NULL CLOB.
+					if tempString.Valid || len(val.sourceLocator) > 0 {
 						resultSet.rows[rowIndex][colIndex] = tempString.String
+						if err = batch.add(len(tempString.String)); err != nil {
+							return err
+						}
 					} else {
 						resultSet.rows[rowIndex][colIndex] = nil
 					}
@@ -2119,7 +2118,13 @@ func (stmt *defaultStmt) decodePrim(resultSet *ResultSet) error {
 					if err != nil {
 						return err
 					}
+					if tempByte == nil && len(val.sourceLocator) > 0 {
+						tempByte = []byte{} // empty, non-NULL BLOB
+					}
 					resultSet.rows[rowIndex][colIndex] = tempByte
+					if err = batch.add(len(tempByte)); err != nil {
+						return err
+					}
 				}
 			case []ParameterInfo:
 				if col.cusType != nil {

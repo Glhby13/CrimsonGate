@@ -22,6 +22,7 @@ func connector(s *models.PluginSettings) (driver.Connector, error) {
 		"CONNECTION TIMEOUT": {strconv.Itoa(s.QueryTimeoutSeconds)},
 		"TIMEOUT":            {strconv.Itoa(s.QueryTimeoutSeconds)},
 		"MAX JSON BYTES":     {strconv.Itoa(maxCellBytes + 1)},
+		"LOB FETCH":          {"STREAM"},
 	}
 	if s.ConnectionType == "sid" {
 		u.Path = "/"

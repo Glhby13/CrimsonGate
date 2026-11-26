@@ -130,32 +130,30 @@ jobs:
           path: ${{ steps.metadata.outputs.plugin-id }}
           retention-days: 5
 
-  resolve-versions:
-    name: Resolve e2e images
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    needs: build
-    if: ${{ needs.build.outputs.has-e2e == 'true' }}
-    outputs:
-      matrix: ${{ steps.resolve-versions.outputs.matrix }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Resolve Grafana E2E versions
-        id: resolve-versions
-        uses: grafana/plugin-actions/e2e-version@e2e-version/v3.0.1
-
   playwright-tests:
-    needs: [resolve-versions, build]
+    needs: [build]
+    if: ${{ needs.build.outputs.has-e2e == 'true' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        GRAFANA_IMAGE: ${{fromJson(needs.resolve-versions.outputs.matrix)}}
-    name: e2e test ${{ matrix.GRAFANA_IMAGE.name }}@${{ matrix.GRAFANA_IMAGE.VERSION }}
+        # Explicit verified Docker Hub matrix covering minimum 10.4.7, 10.4 LTS, 11.6 LTS, 12.x,
+        # 13.0 (React 18 runtime), and 13.3 (React 19 runtime). Avoids e2e-version emitting
+        # invalid `+security-01` OCI tags or skipping 11.6 LTS when sampling >6 minors.
+        GRAFANA_IMAGE:
+          - name: grafana-enterprise
+            version: 10.4.7
+          - name: grafana-enterprise
+            version: 10.4.19
+          - name: grafana-enterprise
+            version: 11.6.16
+          - name: grafana-enterprise
+            version: 12.4.16
+          - name: grafana-enterprise
+            version: 13.0.14
+          - name: grafana-enterprise
+            version: 13.3.2
+    name: e2e test ${{ matrix.GRAFANA_IMAGE.name }}@${{ matrix.GRAFANA_IMAGE.version }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -185,7 +183,7 @@ jobs:
       - name: Start Grafana
         run: |
           docker compose pull
-          ANONYMOUS_AUTH_ENABLED=false DEVELOPMENT=false GRAFANA_VERSION=${{ matrix.GRAFANA_IMAGE.VERSION }} GRAFANA_IMAGE=${{ matrix.GRAFANA_IMAGE.NAME }} docker compose up -d
+          ANONYMOUS_AUTH_ENABLED=false DEVELOPMENT=false GRAFANA_VERSION=${{ matrix.GRAFANA_IMAGE.version }} GRAFANA_IMAGE=${{ matrix.GRAFANA_IMAGE.name }} docker compose up -d
 
       - name: Wait for grafana server
         uses: grafana/plugin-actions/wait-for-grafana@wait-for-grafana/v1.0.4

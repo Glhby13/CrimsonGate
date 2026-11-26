@@ -44,6 +44,9 @@ type Lob struct {
 	isNull        bool
 	sendSize      bool
 	maxReadBytes  int64
+	// maxWireBytes caps buffered bytes when it differs from the requested amount:
+	// CLOB amounts are in characters, which can take several bytes each.
+	maxWireBytes int64
 }
 
 func newLob(connection *Connection) *Lob {
@@ -490,7 +493,11 @@ func (lob *Lob) read() error {
 func (lob *Lob) readData() error {
 	session := lob.connection.session
 	if lob.maxReadBytes > 0 {
-		remaining := lob.maxReadBytes - int64(lob.data.Len())
+		limit := lob.maxReadBytes
+		if lob.maxWireBytes > limit {
+			limit = lob.maxWireBytes
+		}
+		remaining := limit - int64(lob.data.Len())
 		if remaining < 0 {
 			remaining = 0
 		}
