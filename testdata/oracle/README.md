@@ -103,8 +103,8 @@ cp testdata/oracle/.env.example .env
 chmod 600 .env
 # Fill all three values locally; do not commit .env or print it in logs.
 docker info
-docker compose config --quiet
-docker compose up -d oracle
+docker compose --profile oracle config --quiet
+docker compose --profile oracle up -d oracle
 docker compose ps oracle
 ```
 
