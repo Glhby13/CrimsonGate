@@ -1,4 +1,4 @@
-import { QueryFormat, SQLExpression } from '@grafana/plugin-ui';
+import { QueryFormat, SQLExpression, SQLQuery } from '@grafana/plugin-ui';
 
 import {
   formatWhereJsonTree,
@@ -11,6 +11,7 @@ import {
   quoteWhereStringIdentifiers,
   toEditorFormat,
   toOracleRawSql,
+  ensureBuilderRawSql,
   toWireFormat,
   whereTreeHasRules,
 } from './oracle';
@@ -398,5 +399,24 @@ describe('toOracleRawSql fail-closed filters', () => {
   it('whereTreeHasRules', () => {
     expect(whereTreeHasRules(tree)).toBe(true);
     expect(whereTreeHasRules({ type: 'group', children1: {} })).toBe(false);
+  });
+});
+
+describe('ensureBuilderRawSql', () => {
+  it('fills SELECT * with the default limit when a table is picked but SQL is empty', () => {
+    const q = { refId: 'A', editorMode: 'builder', dataset: 'CG_HR', table: 'DEPARTMENTS', rawSql: '' } as unknown as SQLQuery;
+    const r = ensureBuilderRawSql(q, 23);
+    expect(r.rawSql).toBe('SELECT * FROM "CG_HR"."DEPARTMENTS" FETCH FIRST 50 ROWS ONLY');
+    expect(r.sql?.limit).toBe(50);
+    expect(ensureBuilderRawSql(q, 11).rawSql).toBe('SELECT * FROM (SELECT * FROM "CG_HR"."DEPARTMENTS") WHERE ROWNUM <= 50');
+  });
+
+  it('leaves code mode, queries without a table and already built SQL untouched', () => {
+    const code = { refId: 'A', editorMode: 'code', table: 'T', rawSql: '' } as unknown as SQLQuery;
+    const noTable = { refId: 'A', editorMode: 'builder', rawSql: '' } as unknown as SQLQuery;
+    const built = { refId: 'A', editorMode: 'builder', table: 'T', rawSql: 'SELECT 1 FROM DUAL' } as unknown as SQLQuery;
+    expect(ensureBuilderRawSql(code)).toBe(code);
+    expect(ensureBuilderRawSql(noTable)).toBe(noTable);
+    expect(ensureBuilderRawSql(built)).toBe(built);
   });
 });

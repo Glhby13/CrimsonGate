@@ -1,6 +1,6 @@
 {
   "name": "crimsongate",
-  "version": "0.2.1-beta",
+  "version": "0.2.2-beta",
   "scripts": {
     "build": "webpack -c ./webpack.config.ts --env production",
     "dev": "webpack -w -c ./webpack.config.ts --env development",

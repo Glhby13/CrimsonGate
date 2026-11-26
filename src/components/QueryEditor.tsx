@@ -3,7 +3,7 @@ import { QueryEditorProps } from '@grafana/data';
 import { SQLOptions, SQLQuery, SqlQueryEditor } from '@grafana/plugin-ui';
 
 import type { CrimsonGateDataSource } from '../datasource';
-import { toEditorFormat, toWireFormat } from '../sql/oracle';
+import { ensureBuilderRawSql, toEditorFormat, toWireFormat } from '../sql/oracle';
 
 export type Props = QueryEditorProps<CrimsonGateDataSource, SQLQuery, SQLOptions>;
 
@@ -13,7 +13,7 @@ export type Props = QueryEditorProps<CrimsonGateDataSource, SQLQuery, SQLOptions
  */
 export function QueryEditor(props: Props) {
   const { datasource, query, onChange } = props;
-  const [, setVersion] = useState<number | undefined>(datasource.majorVersion);
+  const [version, setVersion] = useState<number | undefined>(datasource.majorVersion);
 
   useEffect(() => {
     let active = true;
@@ -34,10 +34,19 @@ export function QueryEditor(props: Props) {
 
   const onEditorChange = useCallback(
     (q: SQLQuery) => {
-      onChange({ ...q, format: toWireFormat(q.format) } as unknown as SQLQuery);
+      const built = ensureBuilderRawSql(q, datasource.majorVersion);
+      onChange({ ...built, format: toWireFormat(built.format) } as unknown as SQLQuery);
     },
-    [onChange]
+    [onChange, datasource]
   );
+
+  // A query restored from a URL/dashboard with a table but empty SQL (e.g. saved by an older version).
+  useEffect(() => {
+    const built = ensureBuilderRawSql(query, version);
+    if (built !== query) {
+      onChange(built);
+    }
+  }, [query, version, onChange]);
 
   return (
     <div aria-label="CrimsonGate query editor" data-testid="crimsongate-query-editor">

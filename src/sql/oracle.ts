@@ -519,3 +519,20 @@ export function toOracleRawSql(query: Pick<SQLQuery, 'sql' | 'dataset' | 'table'
   }
   return q;
 }
+
+/** Row limit plugin-ui's visual builder applies to a fresh query (same as Grafana's core SQL data sources). */
+export const DEFAULT_BUILDER_LIMIT = 50;
+
+/**
+ * plugin-ui resets `sql` and `rawSql` when the table changes and only regenerates SQL after a column
+ * edit, so a freshly picked table would run nothing ("No data"). Fill in `SELECT * ... <limit 50>`
+ * for builder queries that have a table but no SQL yet; code-mode and already-built queries are untouched.
+ */
+export function ensureBuilderRawSql<T extends SQLQuery>(query: T, majorVersion?: number): T {
+  if (query.editorMode === 'code' || !query.table || query.rawSql?.trim()) {
+    return query;
+  }
+  const sql: SQLExpression = query.sql ?? { columns: [], limit: DEFAULT_BUILDER_LIMIT };
+  const rawSql = toOracleRawSql({ sql, dataset: query.dataset, table: query.table }, majorVersion);
+  return rawSql ? { ...query, sql, rawSql } : query;
+}

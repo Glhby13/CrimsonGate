@@ -3,6 +3,11 @@
 All releases are **beta** (not yet stable). Versions follow `MAJOR.MINOR.PATCH-beta`; the matching
 custom Grafana image is `harbor.../grafana-custom:<grafana>-crimsongate-<MAJOR.MINOR.PATCH>`.
 
+## 0.2.2-beta (2026-11-26)
+
+- Visual builder: picking a table now immediately builds `SELECT * ... FETCH FIRST 50 ROWS ONLY` (ROWNUM on 11g), like Grafana's core SQL data sources. plugin-ui clears the SQL on table change and only rebuilt it after a column edit, so 0.2.1 still showed "No data".
+- `LICENSE` copyright filled in; `NOTICE` added (go-ora MIT, trademark disclaimer).
+
 ## 0.2.1-beta (2026-11-26)
 
 - Visual builder: a picked table with no column yet now queries `SELECT *` instead of sending empty SQL (which silently showed "No data"). Image `0.2.1`.
