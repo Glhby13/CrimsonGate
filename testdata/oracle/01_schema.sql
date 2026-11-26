@@ -1,4 +1,3 @@
--- Author / Agent: Codex
 -- Demo-only: recreates the listed demo objects; run 02_data.sql afterwards.
 SET ECHO OFF VERIFY OFF SERVEROUTPUT ON
 WHENEVER SQLERROR EXIT SQL.SQLCODE ROLLBACK

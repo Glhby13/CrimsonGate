@@ -1,4 +1,3 @@
--- Author / Agent: Codex
 -- Execute as GRAFANA_RO. Raises an error if fixture counts/privileges are wrong.
 SET ECHO OFF VERIFY OFF SERVEROUTPUT ON LINESIZE 220 PAGESIZE 60
 WHENEVER SQLERROR EXIT SQL.SQLCODE ROLLBACK

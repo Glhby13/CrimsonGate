@@ -1,7 +1,5 @@
 # Local Patches to `github.com/sijms/go-ora/v2` (v2.9.0)
 
-Author / Agent: Antigravity (Gemini 4 Neon)
-
 CrimsonGate vendors `github.com/sijms/go-ora/v2@v2.9.0` (MIT License, preserved in `LICENSE`) via a `go.mod` `replace` directive until upstream `v2` merges and releases the fixes below.
 
 We stay on `v2.9.0` rather than upgrading to `v3.0.1` because `v3.0.1` currently has open regressions that affect CrimsonGate (`#784` empty `ColumnTypeDatabaseTypeName`, `#795` Oracle 19c connection error, `#785` broken `INTERVAL` scanning, `#776` untyped NULL queries, `#781` UDT `ErrBadConn`).
@@ -57,7 +55,7 @@ We stay on `v2.9.0` rather than upgrading to `v3.0.1` because `v3.0.1` currently
 - `data_type_nego_test.go`: unit tests for `CompileTimeCaps[4]` (`O9LOGON_LONG_PASSWORD`), `ColumnTypeDatabaseTypeName` JSON vs non-JSON behavior, `MaxJsonBytes` config validation (rejecting negative/non-numeric) and LOB read-budget capping, `GetClrLimited` 4 MiB multi-chunk bounded drain + allocation check, `forEachTempLobBatch` across 3+ batches, and production-path `net.Pipe` tests through `Lob.getDataWithOffsetSize`, `Connection.QueryContext`, `DataSet.Next`/`stmt.fetch`/`ParameterInfo.decodeColumnValue` (malformed compressed int width > 8, unknown TTC code, multi-packet oversized locator), and full `database/sql` pool replacement verifying automatic `driver.ErrBadConn` propagation and bad-conn discard without manual `setBad()`.
 - `urowid_test.go`: added `//go:build ignore` because upstream v2.9.0 shipped a non-compiling test (`stmt.read(dataSet)` type mismatch, tracked in upstream issue https://github.com/sijms/go-ora/issues/782), which otherwise blocks running `go test` in `third_party/go-ora`.
 
-### Packet/locator bounds (round 3, 2026-11-26, Claude Code lead after codex review)
+### Packet/locator bounds (round 3, 2026-11-26)
 - `network/accept_packet.go`: reconnect-address range computed in `int` (uint16 `start+len` wrapped and bypassed the check); exact-end ranges accepted.
 - `network/refuse_packet.go`: `12+dataLen` computed in `int`; out-of-range data returns nil -> `readPacket` returns `driver.ErrBadConn`.
 - `network/session.go` REDIRECT: slice end computed in `int`.

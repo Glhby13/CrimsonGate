@@ -1,7 +1,5 @@
 # Portable Oracle demo dataset
 
-Author / Agent: Codex
-
 Demo-only, synthetic data for CrimsonGate datasource development. No customer data
 or passwords belong in this directory. Run in a disposable target database/PDB.
 

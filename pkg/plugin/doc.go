@@ -1,5 +1,3 @@
-// Author / Agent: Codex
-//
 // Package plugin implements CrimsonGate's pure-Go Oracle datasource backend.
 //
 // The implementation uses Grafana SDK lifecycle, nullable fields and bounded

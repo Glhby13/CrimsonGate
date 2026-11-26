@@ -1,4 +1,3 @@
-// Author / Agent: Antigravity (Gemini 4 Neon)
 package network
 
 import (

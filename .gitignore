@@ -55,3 +55,14 @@ ci/
 *.test
 
 __pycache__
+
+# Local AI / agent tooling (kept out of the repository)
+.claude/
+.codex/
+.gemini/
+.ai/
+.agents/
+.codegraph/
+AGENTS.md
+CLAUDE.md
+GEMINI.md

@@ -1,4 +1,3 @@
--- Author / Agent: Codex
 -- Run as SYSDBA/admin in the target database (11g) or PDB (12c+).
 SET ECHO OFF VERIFY OFF SERVEROUTPUT ON
 WHENEVER SQLERROR EXIT SQL.SQLCODE ROLLBACK

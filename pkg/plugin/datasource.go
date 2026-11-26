@@ -1,4 +1,3 @@
-// Author / Agent: Codex
 package plugin
 
 import (

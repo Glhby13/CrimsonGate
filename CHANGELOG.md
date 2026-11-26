@@ -3,6 +3,10 @@
 All releases are **beta** (not yet stable). Versions follow `MAJOR.MINOR.PATCH-beta`; the matching
 custom Grafana image is `harbor.../grafana-custom:<grafana>-crimsongate-<MAJOR.MINOR.PATCH>`.
 
+## Unreleased
+
+- Repository hygiene: local AI-assistant files (`.claude/`, `.codex/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) are no longer tracked and are git-ignored; authoring-tool headers removed from sources and test data.
+
 ## 0.2.3-beta (2026-11-26)
 
 - Fix: picking a column and an aggregation (e.g. COUNT) after selecting a table crashed the editor (`Cannot read properties of undefined (reading 'map')`). The default builder SQL now matches plugin-ui's shape (one empty column and one empty group-by), and queries saved by 0.2.2-beta are repaired when opened.

@@ -1,4 +1,3 @@
-// Author / Agent: Claude Code (claude-opus-5-5)
 package network
 
 import (

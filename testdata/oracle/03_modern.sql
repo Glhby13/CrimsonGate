@@ -1,4 +1,3 @@
--- Author / Agent: Codex
 -- Optional; dynamic SQL prevents older parsers from seeing modern SQL types.
 SET ECHO OFF VERIFY OFF SERVEROUTPUT ON
 WHENEVER SQLERROR EXIT SQL.SQLCODE ROLLBACK

@@ -1,4 +1,3 @@
--- Author / Agent: Codex
 -- DESTRUCTIVE: removes the four demo accounts and ALL objects they own.
 SET ECHO OFF VERIFY OFF SERVEROUTPUT ON
 WHENEVER SQLERROR EXIT SQL.SQLCODE ROLLBACK

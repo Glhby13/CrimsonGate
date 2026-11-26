@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Author / Agent: Codex
 set -euo pipefail
 # Executed by the image on initialization and startup. Do not reload on restart.
 if [[ -f /opt/oracle/oradata/.crimsongate-demo-ready ]]; then
