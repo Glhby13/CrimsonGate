@@ -1,11 +1,16 @@
-# This GitHub Action automates the process of building Grafana plugins.
-# (For more information, see https://github.com/grafana/plugin-actions/blob/main/build-plugin/README.md)
+# Builds the plugin zip for a version tag and attaches it to a GitHub release.
+# Beta tags (vX.Y.Z-beta...) are published as pre-releases; other tags are created as drafts for review.
+#
+# The grafana/plugin-actions/build-plugin action also runs the Grafana catalog validator, which rejects
+# unsigned plugins outside the catalog. CrimsonGate is not in the catalog yet, so this workflow builds
+# and packages the plugin itself. Switch back to that action (with a signing token) when publishing to
+# the Grafana plugin catalog.
 name: Release
 
 on:
   push:
     tags:
-      - 'v*' # Run workflow on version tags, e.g. v1.0.0.
+      - 'v*'
 
 permissions: read-all
 
@@ -14,25 +19,76 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
+    env:
+      PLUGIN_ID: crimsongate-datasource
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: grafana/plugin-actions/build-plugin@build-plugin/v1.2.0
+      - uses: actions/setup-node@v7
         with:
-          # The action defaults (node 20, go 1.25) are too old: webpack needs fs/promises.glob (node 22+)
-          # and go.mod requires go 1.27. Keep these in step with .nvmrc and go.mod.
-          node-version: '24'
-          go-version: '1.27.4'
-          # To enable plugin signing add an access policy token secret and uncomment:
-          # (see https://grafana.com/developers/plugin-tools/publish-a-plugin/sign-a-plugin#generate-an-access-policy-token)
-          # policy_token: ${{ secrets.GRAFANA_ACCESS_POLICY_TOKEN }}
+          node-version-file: .nvmrc
+          cache: npm
 
-      # Beta tags (vX.Y.Z-beta...) become published pre-releases; other tags stay drafts for review.
-      - name: Publish beta tags as pre-release
-        if: contains(github.ref_name, '-beta')
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Check tag matches package.json version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${version}"
+            exit 1
+          fi
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test
+        run: |
+          npm run typecheck
+          npm run lint
+          npm run test:ci
+          go test ./pkg/...
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Build backend (linux amd64, arm64)
+        uses: magefile/mage-action@a662bd8c29d8106879588cfff83b2faf6e6f59db # v4.0.0
+        with:
+          version: latest
+          args: -v build:linux build:linuxARM64
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          for f in plugin.json module.js gpx_crimsongate_linux_amd64 gpx_crimsongate_linux_arm64; do
+            test -s "dist/$f" || { echo "::error::dist/$f missing"; exit 1; }
+          done
+          rm -f dist/*.map
+          mkdir -p package
+          cp -R dist "package/${PLUGIN_ID}"
+          cd package
+          zip -qr "${PLUGIN_ID}-${VERSION}.zip" "${PLUGIN_ID}"
+          sha256sum "${PLUGIN_ID}-${VERSION}.zip" > "${PLUGIN_ID}-${VERSION}.zip.sha256"
+          cat "${PLUGIN_ID}-${VERSION}.zip.sha256"
+
+      - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --draft=false
+        run: |
+          set -euo pipefail
+          flags=(--title "CrimsonGate ${VERSION}" --notes-file -)
+          if [[ "${GITHUB_REF_NAME}" == *-beta* ]]; then
+            flags+=(--prerelease)
+          else
+            flags+=(--draft)
+          fi
+          notes="$(awk -v v="## ${VERSION}" 'index($0, v) == 1 {f=1; next} /^## / && f {exit} f' CHANGELOG.md)"
+          printf 'Unsigned beta build. Install: see README "Installation".\n\n%s\n' "${notes}" |
+            gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --verify-tag "${flags[@]}" \
+              "package/${PLUGIN_ID}-${VERSION}.zip" "package/${PLUGIN_ID}-${VERSION}.zip.sha256"
