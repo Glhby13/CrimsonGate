@@ -98,7 +98,7 @@ persistent `oracle-data`, a database+fixture healthcheck and localhost-only 1521
 The existing Grafana service is unchanged. Only the oracle service needs starting:
 
 ```sh
-cd /Users/macbook/Documents/custom-apps/oracle-grafana-datasource/CrimsonGate
+cd CrimsonGate   # repository root
 cp testdata/oracle/.env.example .env
 chmod 600 .env
 # Fill all three values locally; do not commit .env or print it in logs.

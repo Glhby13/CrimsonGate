@@ -1,203 +1,195 @@
-# Grafana data source plugin template
+# CrimsonGate: Oracle Database data source for Grafana
 
-This template is a starting point for building a Data Source Plugin for Grafana.
+> **Status: beta.** Every release is tagged `vX.Y.Z-beta` and published as a GitHub pre-release.
+> Expect breaking changes until `v1.0.0`. Do not use beta builds for production monitoring.
 
-## What are Grafana data source plugins?
+CrimsonGate (`crimsongate-datasource`) lets Grafana query Oracle Database directly: dashboards,
+Explore, template variables and alerting. It has a Go backend (pure-Go Oracle driver, no Oracle
+Instant Client needed) and a SQL editor with a visual query builder.
 
-Grafana supports a wide range of data sources, including Prometheus, MySQL, and even Datadog. There’s a good chance you can already visualize metrics from the systems you have set up. In some cases, though, you already have an in-house metrics solution that you’d like to add to your Grafana dashboards. Grafana Data Source Plugins enables integrating such solutions with Grafana.
+## Features
 
-## Getting started
+- **Query editor**: visual builder (schema, table, columns, aggregation, filter, group, order,
+  limit) and a code editor with Oracle autocompletion for schemas, tables, columns and functions.
+  Picking a table without columns runs `SELECT * ... FETCH FIRST 50 ROWS ONLY` (`ROWNUM` on 11g).
+- **Formats**: table and time series (long frames are converted to wide time series).
+- **Macros**: `$__timeFilter(col)`, `$__timeFrom()`, `$__timeTo()`, `$__timeGroup(col, interval[, fill])`,
+  `$__timeGroupAlias(...)`, `$__unixEpochFilter(col)`, `$__unixEpochFrom()`, `$__unixEpochTo()`,
+  `$__unixEpochGroup(...)`, `$__unixEpochGroupAlias(...)`, `$__unixEpochNano*` variants, `$__interval`.
+- **Template variables**: SQL variable queries, `__text` / `__value` columns, `$__searchFilter`.
+- **Alerting**: backend data source, so queries run in Grafana alert rules.
+- **Connections**: service name, SID or full TNS descriptor; TCPS (TLS) with CA / client
+  certificates; connection pool, query timeout and row limit settings.
+- **Safety**: passwords and certificates are stored in Grafana's encrypted `secureJsonData`;
+  read-only user recommended; row and time limits enforced in the backend.
 
-### Backend
+## Compatibility
 
-1. Update [Grafana plugin SDK for Go](https://grafana.com/developers/plugin-tools/key-concepts/backend-plugins/grafana-plugin-sdk-for-go) dependency to the latest minor version:
+| Component | Supported |
+|---|---|
+| Grafana | **13.x** today (`grafanaDependency >= 13.0.0`, built and tested on 13.3.2). Support for **10.4 LTS – 12.x** is planned for a later beta; until then older versions are not supported. |
+| Oracle Database | 11gR2 (11.2) and later: 12c, 18c, 19c, 21c, 23ai / 26ai. Row limiting uses `FETCH FIRST` on 12c+ and `ROWNUM` on 11g. |
+| Grafana server OS/arch | Linux `amd64` and `arm64` (backend binaries `gpx_crimsongate_linux_*`). |
 
-   ```bash
-   go get -u github.com/grafana/grafana-plugin-sdk-go
-   go mod tidy
-   ```
+## Installation
 
-2. Build plugin backend binaries for Linux, Windows and Darwin:
+CrimsonGate is not yet signed or listed in the Grafana plugin catalog, so Grafana must be told to
+load it unsigned (see step 2). Download the zip of the version you want from the repository's
+**Releases** page (`crimsongate-datasource-<version>.zip`).
 
-   ```bash
-   mage -v
-   ```
+### 1. Install the plugin files
 
-3. List all available Mage targets for additional commands:
-
-   ```bash
-   mage -l
-   ```
-
-### Frontend
-
-1. Install dependencies
-
-   ```bash
-   npm install
-   ```
-
-2. Build plugin in development mode and run in watch mode
-
-   ```bash
-   npm run dev
-   ```
-
-3. Build plugin in production mode
-
-   ```bash
-   npm run build
-   ```
-
-4. Run the tests (using Jest)
-
-   ```bash
-   # Runs the tests and watches for changes, requires git init first
-   npm run test
-
-   # Exits after running all the tests
-   npm run test:ci
-   ```
-
-5. Spin up a Grafana instance and run the plugin inside it (using Docker)
-
-   ```bash
-   npm run server
-   ```
-
-6. Run the E2E tests (using Playwright)
-
-   ```bash
-   # Spins up a Grafana instance first that we tests against
-   npm run server
-
-   # If you wish to start a certain Grafana version. If not specified will use latest by default
-   GRAFANA_VERSION=11.3.0 npm run server
-
-   # Starts the tests
-   npm run e2e
-   ```
-
-7. Run the linter
-
-   ```bash
-   npm run lint
-
-   # or
-
-   npm run lint:fix
-   ```
-
-## Build image
-
-> **Architecture note (Lab RAM optimization):** Container images are built directly on the Mac rather than via lab Jenkins (`sandbox-dev` is scaled to `0` to save cluster RAM on the 24 GB Mac host).
-
-### Two-phase low-RAM flow (recommended on 24 GB Mac)
-
-Running UTM VMs alongside Docker Desktop multi-arch `buildx` can exhaust Mac RAM/swap and stall VM storage (such as SeaweedFS S3 backing Harbor). Use the two-phase build window flow so unneeded VMs are gracefully stopped during compilation/packaging and started back for a lightweight `crane` push (without Docker Desktop running):
+**Grafana CLI**
 
 ```bash
-# 1. Gracefully shut down unneeded lab VMs (oracle-legacy, kube-worker-1, kube-controlplane, kafka, redis)
-/Users/macbook/Documents/custom-apps/lab/scripts/lab-build-window.sh stop
-
-# 2. Build frontend + backend and export multi-arch OCI tar (~/.cache/crimsongate/grafana-custom-<tag>.oci.tar)
-#    Does not need Harbor (base/builder images may still be pulled from public registries unless cached).
-#    Docker Desktop is stopped automatically at the end if this script started it.
-./scripts/build-grafana-custom.sh build 13.3.2          # plugin list: plugins/default.txt
-
-# 3. Start push-phase VMs and wait until k8s nodes Ready, SeaweedFS S3 (:8333), and Harbor (/api/v2.0/ping = 200)
-/Users/macbook/Documents/custom-apps/lab/scripts/lab-build-window.sh start
-
-# 4. Push the OCI index tarball to Harbor via crane (no Docker needed) and verify both platform manifests
-./scripts/build-grafana-custom.sh push 13.3.2
-
-# 5. Roll out the updated image on the lab Grafana deployment
-ssh lab-bastion "ssh kube-controlplane 'sudo /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml -n lab-dev rollout restart deploy/lab-grafana-dev-lab && sudo /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml -n lab-dev rollout status deploy/lab-grafana-dev-lab'"
+grafana cli --pluginUrl ./crimsongate-datasource-0.2.2-beta.zip plugins install crimsongate-datasource
 ```
 
-### Choosing the Grafana version and bundled catalog plugins
-
-Production Grafana servers are offline, so every plugin must be inside the image. The script takes the Grafana version and the catalog plugins as arguments:
+**Manual** (any Grafana installation): unzip into Grafana's plugin directory
+(`/var/lib/grafana/plugins` by default, see `[paths] plugins` in `grafana.ini`):
 
 ```bash
-# Grafana version + explicit plugin list (newest version compatible with that Grafana)
-./scripts/build-grafana-custom.sh build 13.3.2 \
-  marcusolsson-calendar-panel volkovlabs-echarts-panel volkovlabs-form-panel \
-  volkovlabs-grapi-datasource andrewbmchugh-flow-panel@1.20.1      # @version pins a release
-
-# Or keep the list in git (recommended, reproducible for lab and office)
-./scripts/build-grafana-custom.sh build 13.3.2 --plugins-file plugins/default.txt
-
-# CrimsonGate only
-./scripts/build-grafana-custom.sh build 13.3.2 --no-plugins
+unzip crimsongate-datasource-0.2.2-beta.zip -d /var/lib/grafana/plugins/
+# result: /var/lib/grafana/plugins/crimsongate-datasource/{plugin.json,module.js,gpx_crimsongate_linux_*}
 ```
 
-- `scripts/resolve-plugins.py` reads the grafana.com catalog, picks the newest version whose `grafanaDependency` accepts the target Grafana version (or checks the pinned one), rejects AngularJS plugins, downloads the `any` package (or `linux-amd64` + `linux-arm64` for backend plugins), verifies the catalog SHA-256 and caches it in `~/.cache/crimsongate/plugins/`.
-- The resolved set is written to `build/plugins/plugins.lock`, copied next to the OCI tar (`*.plugins.lock`) and baked into the image as `/usr/share/grafana/BUNDLED_PLUGINS.lock` and `/usr/share/grafana/BUNDLED_PLUGINS.txt`.
-- A plugin the base image already bundles (Grafana 13 ships `canvas` in `plugins-bundled`) is kept as-is unless you pin it (`canvas@13.4.1`), which replaces the bundled copy.
-- The Grafana deployment must stay offline-safe: `[plugins] preinstall_disabled = true`, `default_plugins_url = ""`, `[analytics] check_for_plugin_updates = false`, and `allow_loading_unsigned_plugins = crimsongate-datasource`.
-- Lab and office use the **same OCI tar** (same digest): push it to `harbor.lab.local` first, test, then push the identical tar to the office Harbor (`push 13.3.2 --registry <office-harbor> ` with `HARBOR_ROBOT_USER` / `HARBOR_ROBOT_SECRET` and the office CA in `LAB_CA_CERT`).
-
-### Single-step build + push (`all`, default)
-
-When sufficient host memory is available and Harbor is already reachable:
+**Docker**
 
 ```bash
-./scripts/build-grafana-custom.sh          # equivalent to: ./scripts/build-grafana-custom.sh all
+docker run -d -p 3000:3000 \
+  -v "$PWD/crimsongate-datasource:/var/lib/grafana/plugins/crimsongate-datasource:ro" \
+  -e GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=crimsongate-datasource \
+  grafana/grafana:13.3.2
 ```
 
-What the script does:
-- Builds the production frontend bundle (`npm run build` via webpack) and `linux/amd64` + `linux/arm64` backend binaries (`mage -v build:linux build:linuxARM64`).
-- Copies `dist/` into `/usr/share/grafana/data/plugins-bundled/crimsongate-datasource` owned by `uid 472` (`Dockerfile`), keeping the plugin intact when `/var/lib/grafana` is mounted as a Kubernetes `emptyDir` or `PersistentVolumeClaim`.
-- In `build` mode: exports a multi-arch OCI image layout archive (`--output type=oci,dest=...`) outside git (`~/.cache/crimsongate/`), prints path + SHA-256, and stops Docker Desktop if the script launched it. This phase does not require Harbor access, though base/builder images may still be pulled from public registries unless already cached locally.
-- In `push` mode: authenticates with `crane auth login --password-stdin` (reading the `grafana-custom+mac-push` robot secret from `lab/SECRETS.md` at runtime) using `SSL_CERT_FILE` with the lab CA (`certs/lab-wildcard.crt`), pushes the single multi-arch index from the OCI layout with `crane push` (not `--index`, which would nest the index), and verifies that the remote index lists `linux/amd64` + `linux/arm64` as plain image manifests via `crane manifest` / `crane digest`.
-- In `all` mode: authenticates via `docker login --password-stdin` and builds + pushes `harbor.lab.local/grafana-custom/grafana-custom:<grafana>-crimsongate-<image-version>` directly via `docker buildx`.
+**Kubernetes / offline servers**: bake the plugin into your Grafana image (copy it to
+`/usr/share/grafana/data/plugins-bundled/crimsongate-datasource/`, which an `emptyDir` or PVC on
+`/var/lib/grafana` cannot hide), or mount it from a volume. Servers without internet access should
+also set `[plugins] preinstall_disabled = true`.
 
-Options: `--plugins-file`, `--no-plugins`, `--registry`, `--image-version`, `--tag`. Optional overrides: `PLUGINS_FILE`, `PLUGIN_CACHE_DIR`, `REGISTRY`, `IMAGE_REPO`, `IMAGE_TAG`, `GRAFANA_VERSION`, `IMAGE_VERSION`, `PLATFORMS`, `DIST_IMAGE_DIR`, `OCI_TAR`, `HARBOR_ROBOT_USER`, `HARBOR_ROBOT_SECRET`, `LAB_CA_CERT`, `CRANE_BIN`, `SKIP_LOGIN=1`, `BUILDX_BUILDER`.
+### 2. Allow the unsigned plugin
 
-# Distributing your plugin
+```ini
+# grafana.ini
+[plugins]
+allow_loading_unsigned_plugins = crimsongate-datasource
+```
 
-When distributing a Grafana plugin either within the community or privately the plugin must be signed so the Grafana application can verify its authenticity. This can be done with the `@grafana/sign-plugin` package.
+or `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=crimsongate-datasource`. Restart Grafana, then check
+**Administration → Plugins and data → Plugins → CrimsonGate**.
 
-_Note: It's not necessary to sign a plugin during development. The docker development environment that is scaffolded with `@grafana/create-plugin` caters for running the plugin without a signature._
+### 3. Create an Oracle read-only user
 
-## Initial steps
+Grant only what dashboards need:
 
-Before signing a plugin please read the Grafana [plugin publishing and signing criteria](https://grafana.com/legal/plugins/#plugin-publishing-and-signing-criteria) documentation carefully.
+```sql
+CREATE USER grafana_ro IDENTIFIED BY "<strong password>";
+GRANT CREATE SESSION TO grafana_ro;
+GRANT SELECT ON app_schema.some_table TO grafana_ro;      -- per table or view
+GRANT SELECT ON SYS.V_$VERSION TO grafana_ro;             -- optional: version shown by "Save & test"
+```
 
-`@grafana/create-plugin` has added the necessary commands and workflows to make signing and distributing a plugin via the grafana plugins catalog as straightforward as possible.
+The schema, table and column pickers list what the user can see through `ALL_TABLES`, `ALL_VIEWS`
+and `ALL_TAB_COLUMNS`.
 
-Before signing a plugin for the first time please consult the Grafana [plugin signature levels](https://grafana.com/legal/plugins/#what-are-the-different-classifications-of-plugins) documentation to understand the differences between the types of signature level.
+## Configuration
 
-1. Create a [Grafana Cloud account](https://grafana.com/signup).
-2. Make sure that the first part of the plugin ID matches the slug of your Grafana Cloud account.
-   - _You can find the plugin ID in the `plugin.json` file inside your plugin directory. For example, if your account slug is `acmecorp`, you need to prefix the plugin ID with `acmecorp-`._
-3. Create a Grafana Cloud API key with the `PluginPublisher` role.
-4. Keep a record of this API key as it will be required for signing a plugin
+**Connections → Data sources → Add data source → CrimsonGate**
 
-## Signing a plugin
+| Setting | Notes |
+|---|---|
+| Host / Port | Default port `1521`. |
+| Connection type | `Service name` (e.g. `FREEPDB1`, `ORCLPDB1`), `SID` (e.g. `XE` on 11g) or `TNS descriptor` (full `(DESCRIPTION=...)`). |
+| User / Password | Password is stored encrypted (`secureJsonData`). |
+| TLS mode | `disable`, `tcps` (verify server), `tcps-skip-verify` (testing only). CA, client certificate and key are secure fields. |
+| Pool | Max open (10), max idle (2), connection max lifetime (14400 s). |
+| Query timeout / Max rows | 60 s and 100000 rows by default; larger results are truncated with a notice. |
+| Session time zone | Optional `ALTER SESSION SET TIME_ZONE` value. |
 
-### Using Github actions release workflow
+**Save & test** runs a health check and shows the Oracle version.
 
-If the plugin is using the github actions supplied with `@grafana/create-plugin` signing a plugin is included out of the box. The [release workflow](./.github/workflows/release.yml) can prepare everything to make submitting your plugin to Grafana as easy as possible. Before being able to sign the plugin however a secret needs adding to the Github repository.
+### Provisioning
 
-1. Please navigate to "settings > secrets > actions" within your repo to create secrets.
-2. Click "New repository secret"
-3. Name the secret "GRAFANA_API_KEY"
-4. Paste your Grafana Cloud API key in the Secret field
-5. Click "Add secret"
+```yaml
+apiVersion: 1
+datasources:
+  - name: Oracle
+    type: crimsongate-datasource
+    access: proxy
+    jsonData:
+      host: db.example.com
+      port: 1521
+      connectionType: serviceName      # serviceName | sid | tns
+      serviceName: ORCLPDB1
+      user: GRAFANA_RO
+      tlsMode: disable                 # disable | tcps | tcps-skip-verify
+      queryTimeoutSeconds: 60
+      maxRows: 100000
+    secureJsonData:
+      password: $ORACLE_RO_PASSWORD
+```
 
-#### Push a version tag
+## Writing queries
 
-To trigger the workflow we need to push a version tag to github. This can be achieved with the following steps:
+```sql
+-- Time series: one row per time bucket
+SELECT $__timeGroupAlias(created_at, $__interval), COUNT(*) AS orders
+FROM sales.orders
+WHERE $__timeFilter(created_at)
+GROUP BY $__timeGroup(created_at, $__interval)
+ORDER BY 1
+```
 
-1. Run `npm version <major|minor|patch>`
-2. Run `git push origin main --follow-tags`
+- Time columns must be `DATE` or `TIMESTAMP`; the time column should be named `time` (the
+  `...Alias` macros do this) and the result ordered by time.
+- Unquoted Oracle identifiers are upper case; the builder quotes mixed-case names automatically.
+- Variable query example: `SELECT region AS "__text", region_id AS "__value" FROM sales.regions`.
 
-## Learn more
+## Build from source
 
-Below you can find source code for existing app plugins and other related documentation.
+Requirements: Node.js (see `.nvmrc`), Go (see `go.mod`), [Mage](https://magefile.org/).
 
-- [Basic data source plugin example](https://github.com/grafana/grafana-plugin-examples/tree/master/examples/datasource-basic#readme)
-- [`plugin.json` documentation](https://grafana.com/developers/plugin-tools/reference/plugin-json)
-- [How to sign a plugin?](https://grafana.com/developers/plugin-tools/publish-a-plugin/sign-a-plugin)
+```bash
+npm ci
+npm run build                         # frontend → dist/
+mage -v build:linux build:linuxARM64  # backend → dist/gpx_crimsongate_linux_{amd64,arm64}
+```
+
+The `dist/` directory is the plugin. Package it as a zip with a top-level
+`crimsongate-datasource/` folder.
+
+### Development
+
+```bash
+npm run dev                  # webpack watch
+npm run server               # Grafana from docker-compose with the plugin mounted
+npm run test:ci              # Jest (frontend)
+npm run typecheck && npm run lint
+go test ./pkg/...            # backend
+npm run e2e                  # Playwright (@grafana/plugin-e2e)
+```
+
+`docker-compose.yaml` also starts an Oracle Free database with a synthetic demo dataset; see
+[`testdata/oracle/README.md`](testdata/oracle/README.md).
+
+## Versioning and releases
+
+- Versions follow `MAJOR.MINOR.PATCH-beta` while in beta (`package.json` → `plugin.json`).
+- Each version is a git tag `vX.Y.Z-beta`; the release workflow builds the plugin zip and attaches
+  it to a GitHub **pre-release**.
+- `v1.0.0` (no suffix) will mark the first stable release.
+- See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
+
+## Security
+
+- Use a dedicated read-only Oracle user; CrimsonGate runs whatever SQL a dashboard editor writes.
+- Prefer `tcps` with a CA certificate over plain TCP across untrusted networks.
+- Report security issues privately to the repository owner rather than in public issues.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Includes a modified copy of
+[go-ora](https://github.com/sijms/go-ora) (MIT), see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+"Grafana" and "Oracle" are trademarks of their respective owners. CrimsonGate is an independent
+project, not affiliated with or endorsed by Grafana Labs or Oracle Corporation.

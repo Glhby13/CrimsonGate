@@ -1,9 +1,0 @@
-# Only send the built plugin bundle (dist/), the resolved catalog plugins
-# (build/plugins/) and the in-image installer to the Docker build context.
-# Never include local credentials (.env), git metadata, or build caches.
-*
-!dist/
-!dist/**
-!build/plugins/
-!build/plugins/**
-!scripts/install-bundled-plugins.sh

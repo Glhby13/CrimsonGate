@@ -54,6 +54,4 @@ ci/
 # Go test binaries
 *.test
 
-# Catalog plugins downloaded by scripts/resolve-plugins.py
-build/
 __pycache__

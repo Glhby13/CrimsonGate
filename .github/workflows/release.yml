@@ -27,3 +27,11 @@ jobs:
         #policy_token: $
         # Usage of GRAFANA_API_KEY is deprecated, prefer `policy_token` option above
         #grafana_token: $
+
+      # Beta tags (vX.Y.Z-beta...) become published pre-releases; other tags stay drafts for review.
+      - name: Publish beta tags as pre-release
+        if: contains(github.ref_name, '-beta')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --draft=false

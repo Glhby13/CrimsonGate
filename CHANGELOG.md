@@ -3,6 +3,13 @@
 All releases are **beta** (not yet stable). Versions follow `MAJOR.MINOR.PATCH-beta`; the matching
 custom Grafana image is `harbor.../grafana-custom:<grafana>-crimsongate-<MAJOR.MINOR.PATCH>`.
 
+## Unreleased
+
+- Repository is now data source only: the custom Grafana image tooling (`Dockerfile`, `scripts/build-grafana-custom.sh`, catalog plugin bundling) moved to a separate repository.
+- README rewritten for installing CrimsonGate in any Grafana (CLI, manual, Docker, Kubernetes/offline), Oracle read-only user, configuration, provisioning and macros.
+- Release workflow publishes `-beta` tags as GitHub pre-releases.
+- Development provisioning example uses real CrimsonGate settings.
+
 ## 0.2.2-beta (2026-11-26)
 
 - Visual builder: picking a table now immediately builds `SELECT * ... FETCH FIRST 50 ROWS ONLY` (ROWNUM on 11g), like Grafana's core SQL data sources. plugin-ui clears the SQL on table change and only rebuilt it after a column edit, so 0.2.1 still showed "No data".
