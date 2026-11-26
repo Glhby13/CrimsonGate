@@ -20,13 +20,14 @@ jobs:
           persist-credentials: false
 
       - uses: grafana/plugin-actions/build-plugin@build-plugin/v1.2.0
-        # Uncomment to enable plugin signing
-        # (For more info on how to generate the access policy token see https://grafana.com/developers/plugin-tools/publish-a-plugin/sign-a-plugin#generate-an-access-policy-token)
-        #with:
-        # Make sure to save the token in your repository secrets
-        #policy_token: $
-        # Usage of GRAFANA_API_KEY is deprecated, prefer `policy_token` option above
-        #grafana_token: $
+        with:
+          # The action defaults (node 20, go 1.25) are too old: webpack needs fs/promises.glob (node 22+)
+          # and go.mod requires go 1.27. Keep these in step with .nvmrc and go.mod.
+          node-version: '24'
+          go-version: '1.27.4'
+          # To enable plugin signing add an access policy token secret and uncomment:
+          # (see https://grafana.com/developers/plugin-tools/publish-a-plugin/sign-a-plugin#generate-an-access-policy-token)
+          # policy_token: ${{ secrets.GRAFANA_ACCESS_POLICY_TOKEN }}
 
       # Beta tags (vX.Y.Z-beta...) become published pre-releases; other tags stay drafts for review.
       - name: Publish beta tags as pre-release
