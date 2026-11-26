@@ -1,0 +1,5 @@
+# Only send the built plugin bundle (dist/) to the Docker build context.
+# Never include local credentials (.env), git metadata, or build caches.
+*
+!dist/
+!dist/**
