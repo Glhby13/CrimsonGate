@@ -5,6 +5,17 @@ custom Grafana image is `harbor.../grafana-custom:<grafana>-crimsongate-<MAJOR.M
 
 ## Unreleased
 
+## 0.5.0-beta (2026-11-28)
+
+- Connection resilience: broken or stale pooled connections (DB restart, reset, `ORA-03113/03114/03135`) are discarded and replaced without restarting Grafana; a paused or black-holed peer no longer hangs a query past its timeout; `ConnMaxIdleTime` is capped at 5 minutes.
+- Clearer, sanitized errors for locked (`ORA-28000`) or expired (`ORA-28001`) accounts, wrong credentials, timeouts, refused or lost connections and DNS failures; no DSN, password or host details are shown. Save & test no longer retries the version query after an auth or network failure.
+- Macro hardening: macro column arguments reject comments, statement separators, NUL, nested macros and alternative quoting; unterminated quotes and sub-nanosecond intervals are rejected. Native Go fuzz tests cover macro expansion and arguments.
+- Query builder: number filter values are written unquoted only when they are plain decimals; exponent, hex, `Infinity`, `NaN` and empty values are sent as quoted strings (never raw `NaN`), and large integers are no longer rounded.
+- Query builder: `%`, `_` and `\` in LIKE / NOT LIKE / starts with / ends with values match literally (`ESCAPE '\'`); text that looks like a bind (`:name`, `:1`, `&var`) stays inside an escaped string literal.
+- Query builder: boolean filters use `1`/`0` on Oracle versions before 23ai (which have no SQL `TRUE`/`FALSE`).
+- Security: npm overrides pin patched `lodash`, `immutable` 4.x, `moment` and `prismjs` (production audit 23 -> 19). Known remaining bundled advisories: `js-cookie` 2.x (via react-use) and `i18next` 23 (via @grafana/plugin-ui 0.16.1); their fixes require Grafana 13-only packages. `govulncheck`: no vulnerabilities.
+- Tests: live Oracle resilience suite (wrong password, DB restart recovery, pause during query, pool exhaustion, locked/expired accounts).
+
 ## 0.4.0-beta (2026-11-27)
 
 - Memory limits: one query result keeps at most 64 MiB of text (truncated with a notice), and a fetch batch holding more than 128 MiB of LOB content fails with a clear error.

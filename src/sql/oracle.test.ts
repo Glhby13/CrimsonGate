@@ -193,7 +193,7 @@ describe('toOracleRawSql', () => {
         19
       )
     ).toBe(
-      `SELECT "Order Total", "MixedCol" FROM "My""Schema"."Mixed Table" WHERE "MixedCol" = 'O''Brien' AND "Order Total" >= 100 AND "My""Col" LIKE '%'' OR 1=1 --%' AND STATUS IN ('OPEN', 'O''Brien')`
+      `SELECT "Order Total", "MixedCol" FROM "My""Schema"."Mixed Table" WHERE "MixedCol" = 'O''Brien' AND "Order Total" >= 100 AND "My""Col" LIKE '%'' OR 1=1 --%' ESCAPE '\\' AND STATUS IN ('OPEN', 'O''Brien')`
     );
   });
 
@@ -258,6 +258,20 @@ describe('formatWhereJsonTree', () => {
     },
   });
 
+  describe('boolean values by Oracle version', () => {
+    const boolRule = (v: boolean) => rule('ACTIVE', 'equal', [v], ['boolean']);
+    it.each([
+      [true, undefined, 'ACTIVE = TRUE'],
+      [false, 23, 'ACTIVE = FALSE'],
+      [true, 26, 'ACTIVE = TRUE'],
+      [true, 21, 'ACTIVE = 1'],
+      [false, 19, 'ACTIVE = 0'],
+      [true, 11, 'ACTIVE = 1'],
+    ])('value %s on major %s -> %s', (v, major, expected) => {
+      expect(formatWhereJsonTree(boolRule(v as boolean), major as number | undefined)).toBe(expected);
+    });
+  });
+
   it.each([
     ['plain uppercase unquoted', rule('STATUS', 'equal', ['OPEN']), "STATUS = 'OPEN'"],
     ['mixed-case quoted', rule('MixedCol', 'equal', ['val']), `"MixedCol" = 'val'`],
@@ -274,9 +288,9 @@ describe('formatWhereJsonTree', () => {
       rule('Order Total', 'equal', ['1 OR 1=1'], ['number']),
       `"Order Total" = '1 OR 1=1'`,
     ],
-    ['starts_with escapes quotes', rule('MixedCol', 'starts_with', ["O'B"]), `"MixedCol" LIKE 'O''B%'`],
-    ['ends_with escapes quotes', rule('MixedCol', 'ends_with', ["'end"]), `"MixedCol" LIKE '%''end'`],
-    ['not_like escapes quotes', rule('MixedCol', 'not_like', ["a'b"]), `"MixedCol" NOT LIKE '%a''b%'`],
+    ['starts_with escapes quotes', rule('MixedCol', 'starts_with', ["O'B"]), `"MixedCol" LIKE 'O''B%' ESCAPE '\\'`],
+    ['ends_with escapes quotes', rule('MixedCol', 'ends_with', ["'end"]), `"MixedCol" LIKE '%''end' ESCAPE '\\'`],
+    ['not_like escapes quotes', rule('MixedCol', 'not_like', ["a'b"]), `"MixedCol" NOT LIKE '%a''b%' ESCAPE '\\'`],
     [
       'between numbers',
       rule('col-1', 'between', [1, 10], ['number', 'number'], ['value', 'value']),
@@ -322,6 +336,80 @@ describe('formatWhereJsonTree', () => {
       ],
     };
     expect(formatWhereJsonTree(tree)).toBe(`NOT ("MixedCol" = 'a' OR STATUS = 'OPEN')`);
+  });
+
+  describe('numeric values (strict decimal only)', () => {
+    it.each([
+      ['integer number', 42, '42'],
+      ['negative decimal string', '-1.50', '-1.50'],
+      ['leading plus stripped', '+7', '7'],
+      ['trailing dot decimal', '1.', '1.'],
+      ['leading dot decimal', '.5', '.5'],
+      ['surrounding whitespace trimmed', ' 1 ', '1'],
+      ['large integer keeps digits verbatim', '12345678901234567890', '12345678901234567890'],
+      ['negative zero number', -0, '0'],
+      ['exponent string quoted', '1e5', "'1e5'"],
+      ['hex string quoted', '0x10', "'0x10'"],
+      ['Infinity string quoted', 'Infinity', "'Infinity'"],
+      ['NaN string quoted', 'NaN', "'NaN'"],
+      ['NaN number quoted, never raw', NaN, "'NaN'"],
+      ['Infinity number quoted', Infinity, "'Infinity'"],
+      ['exponent number quoted', 1e21, "'1e+21'"],
+      ['empty string quoted', '', "''"],
+    ])('%s', (_label, value, rhs) => {
+      expect(formatWhereJsonTree(rule('AMT', 'equal', [value], ['number']))).toBe(`AMT = ${rhs}`);
+    });
+
+    it('never emits raw NaN/Infinity in IN lists', () => {
+      expect(formatWhereJsonTree(rule('AMT', 'select_any_in', [[1, NaN, '2', 'Infinity']], ['number']))).toBe(
+        `AMT IN (1, 'NaN', 2, 'Infinity')`
+      );
+    });
+  });
+
+  describe('bind-like text stays inside escaped literals', () => {
+    it.each([
+      [':bind', `NAME = ':bind'`],
+      [':1', `NAME = ':1'`],
+      ['&var', `NAME = '&var'`],
+      ["x' || :bind || '", `NAME = 'x'' || :bind || '''`],
+      ["':1", `NAME = ''':1'`],
+    ])('%s', (value, expected) => {
+      const sql = formatWhereJsonTree(rule('NAME', 'equal', [value]));
+      expect(sql).toBe(expected);
+      // Everything after `= ` is exactly one Oracle string literal (no unescaped quote inside).
+      expect(sql!.slice('NAME = '.length)).toMatch(/^'(?:[^']|'')*'$/);
+    });
+
+    it('keeps bind-like text literal in LIKE and IN', () => {
+      expect(formatWhereJsonTree(rule('NAME', 'like', [':b1']))).toBe(`NAME LIKE '%:b1%' ESCAPE '\\'`);
+      expect(formatWhereJsonTree(rule('NAME', 'select_any_in', [[':1', '&v']]))).toBe(`NAME IN (':1', '&v')`);
+    });
+  });
+
+  describe('LIKE wildcard escaping', () => {
+    it.each([
+      ['like escapes % and _', 'like', '50%_off', `NAME LIKE '%50\\%\\_off%' ESCAPE '\\'`],
+      ['not_like escapes %', 'not_like', '100%', `NAME NOT LIKE '%100\\%%' ESCAPE '\\'`],
+      ['starts_with escapes _', 'starts_with', 'a_b', `NAME LIKE 'a\\_b%' ESCAPE '\\'`],
+      ['ends_with escapes %', 'ends_with', '%x', `NAME LIKE '%\\%x' ESCAPE '\\'`],
+      ['escape char itself doubled', 'like', 'C:\\dir', `NAME LIKE '%C:\\\\dir%' ESCAPE '\\'`],
+      ['quotes and wildcards together', 'like', "it's_100%", `NAME LIKE '%it''s\\_100\\%%' ESCAPE '\\'`],
+    ])('%s', (_label, operator, value, expected) => {
+      expect(formatWhereJsonTree(rule('NAME', operator, [value]))).toBe(expected);
+    });
+
+    it('fail-closed: LIKE rule without value is dropped, unsupported operator rejects whole tree', () => {
+      expect(formatWhereJsonTree(rule('NAME', 'like', []))).toBeUndefined();
+      const tree = {
+        type: 'group',
+        children1: [
+          { type: 'rule', properties: { field: 'NAME', operator: 'like', value: ['a%'], valueType: ['text'] } },
+          { type: 'rule', properties: { field: 'NAME', operator: 'regexp', value: ['x'], valueType: ['text'] } },
+        ],
+      };
+      expect(formatWhereJsonTree(tree)).toBeUndefined();
+    });
   });
 
   it('returns undefined on empty tree or unsupported operator', () => {

@@ -153,6 +153,9 @@ ORDER BY 1
   `...Alias` macros do this) and the result ordered by time.
 - Unquoted Oracle identifiers are upper case; the builder quotes mixed-case names automatically.
 - Variable query example: `SELECT region AS "__text", region_id AS "__value" FROM sales.regions`.
+- Macro column arguments must be a plain column or expression: comments, `;`, nested macros and
+  `q'[...]'` quoting inside a macro argument are rejected.
+- In the builder, LIKE values match `%` and `_` literally; type the pattern in code mode for wildcards.
 
 ## Build from source
 
@@ -194,6 +197,9 @@ npm run e2e                  # Playwright (@grafana/plugin-e2e)
 - Use a dedicated read-only Oracle user; CrimsonGate runs whatever SQL a dashboard editor writes.
 - Prefer `tcps` with a CA certificate over plain TCP across untrusted networks.
 - Report security issues privately to the repository owner rather than in public issues.
+- Error messages shown in Grafana are sanitized (no DSN, password or host details).
+- Known bundled frontend advisories (`js-cookie` 2.x, `i18next` 23 via @grafana/plugin-ui 0.16.1)
+  remain because their fixes require Grafana 13-only packages; see CHANGELOG.
 
 ## License
 
@@ -205,6 +211,7 @@ project, not affiliated with or endorsed by Grafana Labs or Oracle Corporation.
 
 ## Important change history
 
+- 2026-11-28 (0.5.0-beta): connection resilience, sanitized errors, macro and builder hardening, fuzz tests.
 - 2026-11-27 (0.4.0-beta): Grafana 10.4 support, Oracle 11g/19c/21c/26ai integration suite, result memory limits.
 - 2026-11-26: fixed `$__timeGroup` fill modes and empty-LOB handling
   (`LOB FETCH=STREAM` plus vendored go-ora Patch 4).

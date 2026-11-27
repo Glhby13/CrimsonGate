@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/Glhby13/CrimsonGate/pkg/models"
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
@@ -40,10 +41,23 @@ func NewDatasource(_ context.Context, source backend.DataSourceInstanceSettings)
 		return nil, err
 	}
 	db := sql.OpenDB(c)
+	configurePool(db, s)
+	return &Datasource{db: db, settings: s}, nil
+}
+
+func configurePool(db *sql.DB, s *models.PluginSettings) {
 	db.SetMaxOpenConns(s.MaxOpenConns)
 	db.SetMaxIdleConns(s.MaxIdleConns)
-	db.SetConnMaxLifetime(time.Duration(s.ConnMaxLifetimeSeconds) * time.Second)
-	return &Datasource{db: db, settings: s}, nil
+	lifetime := defaultConnMaxLifetime
+	if s.ConnMaxLifetimeSeconds > 0 {
+		lifetime = time.Duration(s.ConnMaxLifetimeSeconds) * time.Second
+	}
+	db.SetConnMaxLifetime(lifetime)
+	idleTime := defaultConnMaxIdleTime
+	if lifetime < idleTime {
+		idleTime = lifetime
+	}
+	db.SetConnMaxIdleTime(idleTime)
 }
 func (d *Datasource) Dispose() {
 	if d.db != nil {
@@ -190,10 +204,29 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 
 var versionPattern = regexp.MustCompile(`\d+\.\d+(?:\.\d+)*`)
 
+func shouldFallbackVersionQuery(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return true
+	}
+	s := err.Error()
+	for _, code := range []string{"ORA-00942", "ORA-01031", "ORA-00904", "ORA-04043"} {
+		if strings.Contains(s, code) {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Datasource) version(ctx context.Context) (string, error) {
 	var banner string
 	err := d.db.QueryRowContext(ctx, "SELECT banner FROM v$version WHERE ROWNUM=1").Scan(&banner)
 	if err != nil {
+		if !shouldFallbackVersionQuery(err) {
+			return "", err
+		}
 		rows, e := d.db.QueryContext(ctx, "SELECT * FROM PRODUCT_COMPONENT_VERSION")
 		if e != nil {
 			return "", e

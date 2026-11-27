@@ -5,15 +5,30 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql/driver"
+	"errors"
 	"fmt"
-	"github.com/Glhby13/CrimsonGate/pkg/models"
-	goora "github.com/sijms/go-ora/v2"
-	"github.com/sijms/go-ora/v2/configurations"
+	"io"
 	"net"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/Glhby13/CrimsonGate/pkg/models"
+	goora "github.com/sijms/go-ora/v2"
+	"github.com/sijms/go-ora/v2/configurations"
+)
+
+const (
+	defaultBreakGrace      = 500 * time.Millisecond
+	defaultDialKeepAlive   = 30 * time.Second
+	defaultConnMaxLifetime = 4 * time.Hour
+	defaultConnMaxIdleTime = 5 * time.Minute
 )
 
 func connector(s *models.PluginSettings) (driver.Connector, error) {
@@ -66,14 +81,76 @@ func connector(s *models.PluginSettings) (driver.Connector, error) {
 		}
 		tlsConfig = cfg
 	}
-	return &sessionConnector{Connector: c, zone: s.SessionTimeZone, dsn: u.String(), tlsConfig: tlsConfig}, nil
+	return &sessionConnector{
+		Connector:      c,
+		zone:           s.SessionTimeZone,
+		dsn:            u.String(),
+		tlsConfig:      tlsConfig,
+		connectTimeout: time.Duration(s.QueryTimeoutSeconds) * time.Second,
+	}, nil
 }
 
 type sessionConnector struct {
 	driver.Connector
-	zone      string
-	dsn       string
-	tlsConfig *tls.Config
+	zone           string
+	dsn            string
+	tlsConfig      *tls.Config
+	connectTimeout time.Duration
+}
+
+// trackedConn wraps a dialed net.Conn to count bytes written to the wire
+// (enabling pre-send error classification) and ensure Close is idempotent.
+type trackedConn struct {
+	net.Conn
+	writes    atomic.Uint64
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (c *trackedConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if n > 0 {
+		c.writes.Add(uint64(n))
+	}
+	return n, err
+}
+
+func (c *trackedConn) writeCount() uint64 {
+	return c.writes.Load()
+}
+
+func (c *trackedConn) Close() error {
+	c.closeOnce.Do(func() {
+		c.closeErr = c.Conn.Close()
+	})
+	return c.closeErr
+}
+
+type trackedDialer struct {
+	dialer net.Dialer
+	mu     sync.Mutex
+	conn   *trackedConn
+}
+
+func (d *trackedDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	conn, err := d.dialer.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	tc := &trackedConn{Conn: conn}
+	d.mu.Lock()
+	d.conn = tc
+	d.mu.Unlock()
+	return tc, nil
+}
+
+func (d *trackedDialer) currentConn() net.Conn {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.conn == nil {
+		return nil
+	}
+	return d.conn
 }
 
 func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -81,6 +158,8 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if c.tlsConfig != nil {
 		base.WithTLSConfig(c.tlsConfig.Clone())
 	}
+	td := &trackedDialer{dialer: net.Dialer{Timeout: c.connectTimeout, KeepAlive: defaultDialKeepAlive}}
+	base.Dialer(td)
 	conn, err := base.Connect(ctx)
 	if err != nil {
 		return nil, err
@@ -97,36 +176,588 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 			return nil, err
 		}
 	}
-	return conn, nil
+	return newResilientConn(conn, td.currentConn, defaultBreakGrace), nil
+}
+
+// resilientConn wraps a driver.Conn so dead/reset idle connections are detected
+// at checkout (ResetSession) or proven pre-send failures return driver.ErrBadConn
+// (allowing database/sql to discard and dial a fresh connection without replaying
+// already-transmitted statements), and blackholed sockets unblock promptly after
+// ctx expires during execution or row fetching.
+type resilientConn struct {
+	inner        driver.Conn
+	netConn      func() net.Conn
+	breakGrace   time.Duration
+	bad          atomic.Bool
+	rawCloseOnce sync.Once
+	closeOnce    sync.Once
+	closeErr     error
+	watchMu      sync.Mutex
+	activeStop   func()
+}
+
+var (
+	_ driver.Conn               = (*resilientConn)(nil)
+	_ driver.ConnBeginTx        = (*resilientConn)(nil)
+	_ driver.ConnPrepareContext = (*resilientConn)(nil)
+	_ driver.ExecerContext      = (*resilientConn)(nil)
+	_ driver.QueryerContext     = (*resilientConn)(nil)
+	_ driver.Pinger             = (*resilientConn)(nil)
+	_ driver.NamedValueChecker  = (*resilientConn)(nil)
+	_ driver.SessionResetter    = (*resilientConn)(nil)
+	_ driver.Validator          = (*resilientConn)(nil)
+)
+
+func newResilientConn(inner driver.Conn, netConn func() net.Conn, breakGrace time.Duration) *resilientConn {
+	if breakGrace <= 0 {
+		breakGrace = defaultBreakGrace
+	}
+	return &resilientConn{inner: inner, netConn: netConn, breakGrace: breakGrace}
+}
+
+func (c *resilientConn) writeCounter() (uint64, bool) {
+	if c.netConn == nil {
+		return 0, false
+	}
+	nc := c.netConn()
+	if nc == nil {
+		return 0, false
+	}
+	if tc, ok := nc.(interface{ writeCount() uint64 }); ok {
+		return tc.writeCount(), true
+	}
+	return 0, false
+}
+
+func (c *resilientConn) closeRawNetConn() {
+	c.rawCloseOnce.Do(func() {
+		if c.netConn == nil {
+			return
+		}
+		if nc := c.netConn(); nc != nil {
+			_ = nc.SetDeadline(time.Now())
+			_ = nc.Close()
+		}
+	})
+}
+
+func (c *resilientConn) stopActiveWatch() {
+	c.watchMu.Lock()
+	stop := c.activeStop
+	c.activeStop = nil
+	c.watchMu.Unlock()
+	if stop != nil {
+		stop()
+	}
+}
+
+func (c *resilientConn) Prepare(query string) (driver.Stmt, error) {
+	if c.bad.Load() {
+		return nil, driver.ErrBadConn
+	}
+	stmt, err := c.inner.Prepare(query)
+	if err != nil {
+		return nil, c.classifyErr(context.Background(), err, true)
+	}
+	return stmt, nil
+}
+
+func (c *resilientConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if c.bad.Load() {
+		return nil, driver.ErrBadConn
+	}
+	if pc, ok := c.inner.(driver.ConnPrepareContext); ok {
+		stop := c.watchContext(ctx)
+		stmt, err := pc.PrepareContext(ctx, query)
+		stop()
+		if err != nil {
+			return nil, c.classifyErr(ctx, err, true)
+		}
+		return stmt, nil
+	}
+	return c.Prepare(query)
+}
+
+func (c *resilientConn) Close() error {
+	c.closeOnce.Do(func() {
+		c.stopActiveWatch()
+		// If the connection is already known to be broken or timed out, sever the
+		// underlying TCP socket first so go-ora's Logoff() cannot block on a paused peer.
+		if c.bad.Load() {
+			c.closeRawNetConn()
+		}
+		c.closeErr = c.inner.Close()
+	})
+	return c.closeErr
+}
+
+func (c *resilientConn) Begin() (driver.Tx, error) {
+	if c.bad.Load() {
+		return nil, driver.ErrBadConn
+	}
+	writesBefore, tracked := c.writeCounter()
+	tx, err := c.inner.Begin() //nolint:staticcheck // Implements driver.Conn.
+	if err != nil {
+		writesAfter, trackedAfter := c.writeCounter()
+		preSend := tracked && trackedAfter && writesAfter == writesBefore
+		return nil, c.classifyErr(context.Background(), err, preSend)
+	}
+	return tx, nil
+}
+
+func (c *resilientConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if c.bad.Load() {
+		return nil, driver.ErrBadConn
+	}
+	if bt, ok := c.inner.(driver.ConnBeginTx); ok {
+		writesBefore, tracked := c.writeCounter()
+		stop := c.watchContext(ctx)
+		tx, err := bt.BeginTx(ctx, opts)
+		stop()
+		if err != nil {
+			writesAfter, trackedAfter := c.writeCounter()
+			preSend := tracked && trackedAfter && writesAfter == writesBefore
+			return nil, c.classifyErr(ctx, err, preSend)
+		}
+		return tx, nil
+	}
+	return c.Begin()
+}
+
+func (c *resilientConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if c.bad.Load() {
+		return nil, driver.ErrBadConn
+	}
+	qc, ok := c.inner.(driver.QueryerContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	writesBefore, tracked := c.writeCounter()
+	stop := c.watchContext(ctx)
+	rows, err := qc.QueryContext(ctx, query, args)
+	if err != nil {
+		stop()
+		writesAfter, trackedAfter := c.writeCounter()
+		preSend := tracked && trackedAfter && writesAfter == writesBefore
+		return nil, c.classifyErr(ctx, err, preSend)
+	}
+	if rows == nil {
+		stop()
+		return nil, nil
+	}
+	return &resilientRows{
+		inner: rows,
+		conn:  c,
+		ctx:   ctx,
+		stop:  stop,
+	}, nil
+}
+
+func (c *resilientConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if c.bad.Load() {
+		return nil, driver.ErrBadConn
+	}
+	ec, ok := c.inner.(driver.ExecerContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	writesBefore, tracked := c.writeCounter()
+	stop := c.watchContext(ctx)
+	res, err := ec.ExecContext(ctx, query, args)
+	stop()
+	if err != nil {
+		writesAfter, trackedAfter := c.writeCounter()
+		preSend := tracked && trackedAfter && writesAfter == writesBefore
+		return nil, c.classifyErr(ctx, err, preSend)
+	}
+	return res, nil
+}
+
+func (c *resilientConn) Ping(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.bad.Load() {
+		return driver.ErrBadConn
+	}
+	p, ok := c.inner.(driver.Pinger)
+	if !ok {
+		return nil
+	}
+	stop := c.watchContext(ctx)
+	err := p.Ping(ctx)
+	stop()
+	if err != nil {
+		return c.classifyErr(ctx, err, true)
+	}
+	return nil
+}
+
+func (c *resilientConn) CheckNamedValue(nv *driver.NamedValue) error {
+	if nvc, ok := c.inner.(driver.NamedValueChecker); ok {
+		return nvc.CheckNamedValue(nv)
+	}
+	return driver.ErrSkip
+}
+
+func (c *resilientConn) ResetSession(ctx context.Context) error {
+	if c.bad.Load() {
+		return driver.ErrBadConn
+	}
+	if sr, ok := c.inner.(driver.SessionResetter); ok {
+		if err := sr.ResetSession(ctx); err != nil {
+			c.bad.Store(true)
+			return driver.ErrBadConn
+		}
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// Probe idle connections before statement dispatch so broken idle sessions
+	// (e.g. DB stop/restart) are discarded at checkout rather than replaying SQL.
+	if p, ok := c.inner.(driver.Pinger); ok {
+		stop := c.watchContext(ctx)
+		err := p.Ping(ctx)
+		stop()
+		if err != nil {
+			c.bad.Store(true)
+			return driver.ErrBadConn
+		}
+	}
+	return nil
+}
+
+func (c *resilientConn) IsValid() bool {
+	if c.bad.Load() {
+		return false
+	}
+	if v, ok := c.inner.(driver.Validator); ok && !v.IsValid() {
+		c.bad.Store(true)
+		return false
+	}
+	if sr, ok := c.inner.(driver.SessionResetter); ok && sr.ResetSession(context.Background()) != nil {
+		c.bad.Store(true)
+		return false
+	}
+	return true
+}
+
+func (c *resilientConn) watchContext(ctx context.Context) func() {
+	if ctx == nil || ctx.Done() == nil || c.netConn == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	exited := make(chan struct{})
+	grace := c.breakGrace
+	go func() {
+		defer close(exited)
+		select {
+		case <-done:
+			return
+		case <-ctx.Done():
+			timer := time.NewTimer(grace)
+			defer timer.Stop()
+			select {
+			case <-done:
+				return
+			case <-timer.C:
+				c.bad.Store(true)
+				// Close the raw socket rather than only setting a deadline so
+				// subsequent driver SetDeadline calls cannot extend the hang.
+				c.closeRawNetConn()
+			}
+		}
+	}()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			close(done)
+			<-exited
+			c.watchMu.Lock()
+			c.activeStop = nil
+			c.watchMu.Unlock()
+		})
+	}
+	c.watchMu.Lock()
+	c.activeStop = stop
+	c.watchMu.Unlock()
+	return stop
+}
+
+type resilientRows struct {
+	inner     driver.Rows
+	conn      *resilientConn
+	ctx       context.Context
+	stop      func()
+	closeOnce sync.Once
+	closeErr  error
+}
+
+var (
+	_ driver.Rows                           = (*resilientRows)(nil)
+	_ driver.RowsNextResultSet              = (*resilientRows)(nil)
+	_ driver.RowsColumnTypeScanType         = (*resilientRows)(nil)
+	_ driver.RowsColumnTypeDatabaseTypeName = (*resilientRows)(nil)
+	_ driver.RowsColumnTypeLength           = (*resilientRows)(nil)
+	_ driver.RowsColumnTypeNullable         = (*resilientRows)(nil)
+	_ driver.RowsColumnTypePrecisionScale   = (*resilientRows)(nil)
+)
+
+func (r *resilientRows) Columns() []string {
+	return r.inner.Columns()
+}
+
+func (r *resilientRows) Close() error {
+	r.closeOnce.Do(func() {
+		defer r.stop()
+		if r.conn.bad.Load() {
+			r.conn.closeRawNetConn()
+		}
+		r.closeErr = r.inner.Close()
+	})
+	return r.closeErr
+}
+
+func (r *resilientRows) Next(dest []driver.Value) error {
+	if r.ctx != nil && r.ctx.Err() != nil {
+		r.conn.bad.Store(true)
+		return r.ctx.Err()
+	}
+	err := r.inner.Next(dest)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, io.EOF) {
+		if r.ctx != nil && r.ctx.Err() != nil {
+			r.conn.bad.Store(true)
+			return r.ctx.Err()
+		}
+		return io.EOF
+	}
+	return r.conn.classifyErr(r.ctx, err, false)
+}
+
+func (r *resilientRows) HasNextResultSet() bool {
+	if nrs, ok := r.inner.(driver.RowsNextResultSet); ok {
+		return nrs.HasNextResultSet()
+	}
+	return false
+}
+
+func (r *resilientRows) NextResultSet() error {
+	nrs, ok := r.inner.(driver.RowsNextResultSet)
+	if !ok {
+		return io.EOF
+	}
+	if r.ctx != nil && r.ctx.Err() != nil {
+		r.conn.bad.Store(true)
+		return r.ctx.Err()
+	}
+	err := nrs.NextResultSet()
+	if err == nil || errors.Is(err, io.EOF) {
+		return err
+	}
+	return r.conn.classifyErr(r.ctx, err, false)
+}
+
+func (r *resilientRows) ColumnTypeScanType(index int) reflect.Type {
+	if ct, ok := r.inner.(driver.RowsColumnTypeScanType); ok {
+		return ct.ColumnTypeScanType(index)
+	}
+	return reflect.TypeFor[any]()
+}
+
+func (r *resilientRows) ColumnTypeDatabaseTypeName(index int) string {
+	if ct, ok := r.inner.(driver.RowsColumnTypeDatabaseTypeName); ok {
+		return ct.ColumnTypeDatabaseTypeName(index)
+	}
+	return ""
+}
+
+func (r *resilientRows) ColumnTypeLength(index int) (int64, bool) {
+	if ct, ok := r.inner.(driver.RowsColumnTypeLength); ok {
+		return ct.ColumnTypeLength(index)
+	}
+	return 0, false
+}
+
+func (r *resilientRows) ColumnTypeNullable(index int) (bool, bool) {
+	if ct, ok := r.inner.(driver.RowsColumnTypeNullable); ok {
+		return ct.ColumnTypeNullable(index)
+	}
+	return false, false
+}
+
+func (r *resilientRows) ColumnTypePrecisionScale(index int) (int64, int64, bool) {
+	if ct, ok := r.inner.(driver.RowsColumnTypePrecisionScale); ok {
+		return ct.ColumnTypePrecisionScale(index)
+	}
+	return 0, 0, false
+}
+
+type sanitizedConnError struct {
+	msg string
+}
+
+func (e *sanitizedConnError) Error() string {
+	return e.msg
+}
+
+func (c *resilientConn) classifyErr(ctx context.Context, err error, preSend bool) error {
+	if err == nil {
+		return nil
+	}
+	// Clean server-side cancellation leaves the TNS session synchronized and reusable.
+	if strings.Contains(err.Error(), "ORA-01013") {
+		return err
+	}
+	if ctx != nil && ctx.Err() != nil {
+		c.bad.Store(true)
+		return ctx.Err()
+	}
+	if isTimeoutErr(err) {
+		c.bad.Store(true)
+		return err
+	}
+	if isBrokenConnErr(err) {
+		c.bad.Store(true)
+		if preSend {
+			return driver.ErrBadConn
+		}
+		return &sanitizedConnError{msg: safeError(err)}
+	}
+	return err
+}
+
+func isTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "context deadline exceeded") ||
+		strings.Contains(lower, "i/o timeout") ||
+		strings.Contains(lower, "connection timed out") ||
+		strings.Contains(lower, "operation timed out")
+}
+
+func isBrokenConnErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, driver.ErrBadConn) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNABORTED) {
+		return true
+	}
+	s := err.Error()
+	for _, code := range []string{
+		"ORA-00028", "ORA-01012", "ORA-01033", "ORA-01034", "ORA-01089",
+		"ORA-03113", "ORA-03114", "ORA-03135", "ORA-12537", "ORA-12547", "ORA-12571",
+	} {
+		if strings.Contains(s, code) {
+			return true
+		}
+	}
+	lower := strings.ToLower(s)
+	return strings.Contains(lower, "connection reset by peer") ||
+		strings.Contains(lower, "broken pipe") ||
+		strings.Contains(lower, "use of closed network connection") ||
+		strings.Contains(lower, "unexpected eof")
 }
 
 var oracleErrorPattern = regexp.MustCompile(`ORA-[0-9]{5}`)
+
+var knownOracleErrors = map[string]string{
+	"ORA-00028": "database session terminated (ORA-00028): retry the query",
+	"ORA-01012": "not logged on to Oracle (ORA-01012): retry the query",
+	"ORA-01013": "query canceled or timed out (ORA-01013)",
+	"ORA-01017": "authentication failed (ORA-01017): check user/password",
+	"ORA-01033": "database is starting up or shutting down (ORA-01033): retry shortly",
+	"ORA-01034": "Oracle database unavailable (ORA-01034): instance is not running",
+	"ORA-01089": "database is shutting down (ORA-01089): retry shortly",
+	"ORA-03113": "database connection lost (ORA-03113): retry the query",
+	"ORA-03114": "not connected to Oracle (ORA-03114): retry the query",
+	"ORA-03135": "database connection lost (ORA-03135): retry the query",
+	"ORA-12154": "cannot resolve connect descriptor (ORA-12154)",
+	"ORA-12170": "connection timeout (ORA-12170): check host, port, and firewall",
+	"ORA-12514": "unknown service (ORA-12514): check serviceName or descriptor",
+	"ORA-12537": "database connection closed (ORA-12537): retry the query",
+	"ORA-12541": "no listener (ORA-12541): check host and port",
+	"ORA-12545": "cannot reach database host (ORA-12545): check host and network",
+	"ORA-12547": "database connection lost (ORA-12547): retry the query",
+	"ORA-12571": "database connection lost (ORA-12571): retry the query",
+	"ORA-28000": "account is locked (ORA-28000): contact your DBA to unlock the account",
+	"ORA-28001": "password has expired (ORA-28001): update the database user password",
+	"ORA-28002": "password will expire soon (ORA-28002): update the database user password",
+	"ORA-28860": "TLS connection failed (ORA-28860): check CA, certificate, hostname and wallet",
+	"ORA-29024": "TLS certificate validation failed (ORA-29024): check CA, certificate, hostname and wallet",
+}
 
 func safeError(err error) string {
 	if err == nil {
 		return ""
 	}
+	var se *sanitizedConnError
+	if errors.As(err, &se) {
+		return se.msg
+	}
 	s := err.Error()
 	if strings.Contains(s, "unable to decode oracle type TNSType(119)") {
 		return "native Oracle JSON requires JSON_SERIALIZE(column RETURNING CLOB) with go-ora v2"
 	}
-	for code, msg := range map[string]string{"ORA-01017": "authentication failed (ORA-01017): check user/password", "ORA-12514": "unknown service (ORA-12514): check serviceName or descriptor", "ORA-12541": "no listener (ORA-12541): check host and port", "ORA-12154": "cannot resolve connect descriptor (ORA-12154)"} {
-		if strings.Contains(s, code) {
+	// Deterministic lookup in order of appearance in the error string.
+	codes := oracleErrorPattern.FindAllString(s, -1)
+	for _, code := range codes {
+		if msg, ok := knownOracleErrors[code]; ok {
 			return msg
 		}
 	}
-	if strings.Contains(s, "certificate") || strings.Contains(s, "tls:") {
+	lower := strings.ToLower(s)
+	if strings.Contains(lower, "certificate") || strings.Contains(lower, "tls:") || strings.Contains(lower, "x509:") {
 		return "TLS connection failed: check CA, certificate, hostname and wallet"
 	}
-	if strings.Contains(s, "context deadline exceeded") {
-		return "query timeout exceeded"
+	if isTimeoutErr(err) {
+		return "query timeout exceeded (deadline exceeded)"
 	}
-	if strings.Contains(s, "context canceled") {
+	if errors.Is(err, context.Canceled) || strings.Contains(lower, "context canceled") {
 		return "query canceled"
 	}
+	if errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(lower, "connection refused") {
+		return "cannot connect to Oracle listener: connection refused; check host and port"
+	}
+	if strings.Contains(lower, "no such host") {
+		return "cannot resolve database host; check host setting"
+	}
+	if isBrokenConnErr(err) {
+		return "database connection lost; retry the query"
+	}
 	// Return only an Oracle code, never driver text containing a URL/password/SQL.
-	if code := oracleErrorPattern.FindString(s); code != "" {
-		return "Oracle error " + code
+	if len(codes) > 0 {
+		return "Oracle error " + codes[0]
 	}
 	return "Oracle operation failed; check connectivity and datasource settings"
 }

@@ -1,6 +1,6 @@
 {
   "name": "crimsongate",
-  "version": "0.4.0-beta",
+  "version": "0.5.0-beta",
   "scripts": {
     "build": "webpack -c ./webpack.config.ts --env production",
     "dev": "webpack -w -c ./webpack.config.ts --env development",
@@ -80,5 +80,11 @@
     "react-dom": "^18.3.1",
     "rxjs": "7.8.1"
   },
-  "packageManager": "npm@11.17.0"
+  "packageManager": "npm@11.17.0",
+  "overrides": {
+    "lodash": "4.18.1",
+    "immutable@^4": "4.3.9",
+    "moment": "2.31.0",
+    "prismjs": "1.30.0"
+  }
 }

@@ -4,7 +4,41 @@ import { OracleFormat } from '../types';
 
 const PLAIN_UPPER_IDENT = /^[A-Z][A-Z0-9_$#]*$/;
 const QUOTED_IDENT = /^"(?:[^"]|"")*"$/;
-const SAFE_NUMBER_LITERAL = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+/**
+ * Strict decimal literal accepted unquoted in builder WHERE values: optional sign, digits,
+ * optional fraction. Exponents (`1e5`), hex (`0x10`), `Infinity`, `NaN` and anything else are
+ * emitted as quoted string literals (Oracle then converts or raises ORA-01722); never raw.
+ * Surrounding whitespace is trimmed before the check (` 1 ` -> `1`).
+ */
+const SAFE_NUMBER_LITERAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+/** Escape character used for builder-generated LIKE patterns (`ESCAPE '\'`). */
+const LIKE_ESCAPE_CHAR = '\\';
+
+/** Escape LIKE wildcards (`%`, `_`) and the escape character itself in a user value. */
+export function escapeLikePattern(value: string): string {
+  return String(value).replace(/[\\%_]/g, (ch) => LIKE_ESCAPE_CHAR + ch);
+}
+
+/** Strict decimal literal text for a builder number value, or undefined when it must be quoted. */
+export function toStrictNumberLiteral(val: unknown): string | undefined {
+  let text: string;
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) {
+      return undefined;
+    }
+    text = Object.is(val, -0) ? '0' : String(val);
+  } else if (typeof val === 'string') {
+    text = val.trim();
+  } else {
+    return undefined;
+  }
+  if (!SAFE_NUMBER_LITERAL.test(text)) {
+    return undefined;
+  }
+  // Keep the user's digits verbatim (no Number() round-trip: avoids precision loss on large values).
+  return text.startsWith('+') ? text.slice(1) : text;
+}
 
 const SQL_WHERE_KEYWORDS = new Set([
   'ALL',
@@ -146,7 +180,20 @@ interface WhereNode {
   children1?: Record<string, WhereNode> | WhereNode[];
 }
 
-function formatWhereValue(val: unknown, valueType?: string | null, valueSrc?: string | null): string | undefined {
+/** Pre-23ai Oracle has no SQL BOOLEAN literals: emit 1/0 there; TRUE/FALSE when 23+ or version unknown. */
+function booleanLiteral(val: unknown, majorVersion?: number): string {
+  if (majorVersion !== undefined && majorVersion < 23) {
+    return val ? '1' : '0';
+  }
+  return val ? 'TRUE' : 'FALSE';
+}
+
+function formatWhereValue(
+  val: unknown,
+  valueType?: string | null,
+  valueSrc?: string | null,
+  majorVersion?: number
+): string | undefined {
   if (val === undefined || val === null) {
     return undefined;
   }
@@ -155,24 +202,19 @@ function formatWhereValue(val: unknown, valueType?: string | null, valueSrc?: st
     return col ? quoteIdentifierIfNeeded(col) : undefined;
   }
   if (valueType === 'number') {
-    if (typeof val === 'number' && Number.isFinite(val)) {
-      return String(val);
-    }
-    if (typeof val === 'string' && SAFE_NUMBER_LITERAL.test(val.trim())) {
-      const parsed = Number(val.trim());
-      if (Number.isFinite(parsed)) {
-        return String(parsed);
-      }
-    }
-    return quoteLiteral(String(val));
+    const literal = toStrictNumberLiteral(val);
+    return literal !== undefined ? literal : quoteLiteral(String(val));
   }
   if (valueType === 'boolean') {
-    return val ? 'TRUE' : 'FALSE';
+    return booleanLiteral(val, majorVersion);
   }
   return quoteLiteral(String(val));
 }
 
-function formatWhereRule(props: NonNullable<WhereNode['properties']>): { sql?: string; supported: boolean } {
+function formatWhereRule(
+  props: NonNullable<WhereNode['properties']>,
+  majorVersion?: number
+): { sql?: string; supported: boolean } {
   const rawField = props.field;
   const op = props.operator;
   if (!rawField || !op) {
@@ -208,7 +250,7 @@ function formatWhereRule(props: NonNullable<WhereNode['properties']>): { sql?: s
         greater: '>',
         greater_or_equal: '>=',
       };
-      const rhs = formatWhereValue(values[0], valueTypes[0], valueSrcs[0]);
+      const rhs = formatWhereValue(values[0], valueTypes[0], valueSrcs[0], majorVersion);
       if (rhs === undefined) {
         return { supported: true };
       }
@@ -221,15 +263,18 @@ function formatWhereRule(props: NonNullable<WhereNode['properties']>): { sql?: s
       if (values[0] === undefined || values[0] === null) {
         return { supported: true };
       }
-      const raw = String(values[0]);
+      const raw = escapeLikePattern(String(values[0]));
       const pattern = op === 'starts_with' ? `${raw}%` : op === 'ends_with' ? `%${raw}` : `%${raw}%`;
       const keyword = op === 'not_like' ? 'NOT LIKE' : 'LIKE';
-      return { sql: `${field} ${keyword} ${quoteLiteral(pattern)}`, supported: true };
+      return {
+        sql: `${field} ${keyword} ${quoteLiteral(pattern)} ESCAPE ${quoteLiteral(LIKE_ESCAPE_CHAR)}`,
+        supported: true,
+      };
     }
     case 'between':
     case 'not_between': {
-      const lo = formatWhereValue(values[0], valueTypes[0], valueSrcs[0]);
-      const hi = formatWhereValue(values[1], valueTypes[1], valueSrcs[1]);
+      const lo = formatWhereValue(values[0], valueTypes[0], valueSrcs[0], majorVersion);
+      const hi = formatWhereValue(values[1], valueTypes[1], valueSrcs[1], majorVersion);
       if (lo === undefined || hi === undefined) {
         return { supported: true };
       }
@@ -244,7 +289,7 @@ function formatWhereRule(props: NonNullable<WhereNode['properties']>): { sql?: s
       }
       const items = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : [raw];
       const formatted = items
-        .map((item) => formatWhereValue(item, valueTypes[0], valueSrcs[0]))
+        .map((item) => formatWhereValue(item, valueTypes[0], valueSrcs[0], majorVersion))
         .filter((v): v is string => v !== undefined);
       if (formatted.length === 0) {
         return { supported: true };
@@ -257,12 +302,12 @@ function formatWhereRule(props: NonNullable<WhereNode['properties']>): { sql?: s
   }
 }
 
-function formatWhereNode(node: WhereNode | undefined): { sql?: string; supported: boolean } {
+function formatWhereNode(node: WhereNode | undefined, majorVersion?: number): { sql?: string; supported: boolean } {
   if (!node || typeof node !== 'object') {
     return { supported: true };
   }
   if (node.type === 'rule') {
-    return node.properties ? formatWhereRule(node.properties) : { supported: true };
+    return node.properties ? formatWhereRule(node.properties, majorVersion) : { supported: true };
   }
   if (node.type === 'group' || node.type === 'rule_group') {
     const rawChildren = node.children1;
@@ -273,7 +318,7 @@ function formatWhereNode(node: WhereNode | undefined): { sql?: string; supported
         : [];
     const parts: string[] = [];
     for (const child of children) {
-      const res = formatWhereNode(child);
+      const res = formatWhereNode(child, majorVersion);
       if (!res.supported) {
         return { supported: false };
       }
@@ -298,11 +343,11 @@ function formatWhereNode(node: WhereNode | undefined): { sql?: string; supported
  * Format a react-awesome-query-builder JsonTree into Oracle SQL with proper
  * double-quoted identifiers (for mixed-case/special-char columns) and Oracle single-quote escaping.
  */
-export function formatWhereJsonTree(tree: unknown): string | undefined {
+export function formatWhereJsonTree(tree: unknown, majorVersion?: number): string | undefined {
   if (!tree || typeof tree !== 'object') {
     return undefined;
   }
-  const res = formatWhereNode(tree as WhereNode);
+  const res = formatWhereNode(tree as WhereNode, majorVersion);
   if (!res.supported || !res.sql) {
     return undefined;
   }
@@ -483,7 +528,7 @@ export function toOracleRawSql(query: Pick<SQLQuery, 'sql' | 'dataset' | 'table'
   if (sql.whereJsonTree && typeof sql.whereJsonTree === 'object') {
     // Never fall back to RAQB's whereString when a tree exists: it uses MySQL-style \' escaping,
     // which Oracle does not honour (SQL injection). Fail closed on unsupported operators.
-    whereClause = formatWhereJsonTree(sql.whereJsonTree);
+    whereClause = formatWhereJsonTree(sql.whereJsonTree, majorVersion);
     if (whereClause === undefined && whereTreeHasRules(sql.whereJsonTree)) {
       whereClause = '1 = 0 /* unsupported filter operator */';
     }

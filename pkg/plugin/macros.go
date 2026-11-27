@@ -21,7 +21,7 @@ func intervalSeconds(s string) (float64, error) {
 	}
 	v, _ := strconv.ParseFloat(m[1], 64)
 	v *= map[string]float64{"ms": .001, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800, "M": 2592000, "y": 31536000}[m[2]]
-	if v <= 0 || math.IsInf(v, 0) || v > 3153600000 {
+	if v < 1e-9 || math.IsInf(v, 0) || v > 3153600000 {
 		return 0, fmt.Errorf("macro interval out of range")
 	}
 	return v, nil
@@ -67,6 +67,60 @@ func splitArgs(s string) ([]string, error) {
 	}
 	return out, nil
 }
+
+// validateMacroColumn allows SQL expressions (including quoted identifiers and
+// literals), but never statement separators or comments outside quotes. Macro
+// arguments are SQL fragments, not bind parameters; callers still own the SQL.
+func validateMacroColumn(s string) error {
+	if strings.TrimSpace(s) == "" {
+		return fmt.Errorf("macro expects a column expression")
+	}
+	var quote byte
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == 0 {
+			return fmt.Errorf("invalid macro column")
+		}
+		if quote != 0 {
+			if c == quote {
+				if i+1 < len(s) && s[i+1] == quote {
+					i++
+				} else {
+					quote = 0
+				}
+			}
+			continue
+		}
+		// The macro argument parser understands doubled quotes, not Oracle's
+		// alternative q-quoting. Reject it rather than validate it as a normal
+		// literal and accidentally expose a delimiter/comment to Oracle.
+		if (c == 'q' || c == 'Q') && i+1 < len(s) && s[i+1] == '\'' {
+			return fmt.Errorf("alternative Oracle quoting is unsupported in macro columns")
+		}
+		if c == ';' || strings.HasPrefix(s[i:], "$__") || strings.HasPrefix(s[i:], "--") || strings.HasPrefix(s[i:], "/*") || strings.HasPrefix(s[i:], "*/") {
+			return fmt.Errorf("invalid macro column")
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth < 0 {
+				return fmt.Errorf("invalid macro column")
+			}
+		}
+	}
+	if quote != 0 || depth != 0 {
+		return fmt.Errorf("invalid macro column")
+	}
+	return nil
+}
+
+// Numeric fields, an explicit format mask and UTC offset avoid session NLS
+// date/timestamp formats and language; TO_TIMESTAMP_TZ is supported by 11g.
 func timestamp(t time.Time) string {
 	return "TO_TIMESTAMP_TZ('" + t.UTC().Format("2006-01-02 15:04:05.000000000") + " +00:00', 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')"
 }
@@ -100,6 +154,7 @@ func expandMacros(sql string, q backend.DataQuery, groupIntervals ...*time.Durat
 			start := i
 			c := sql[i]
 			i++
+			closed := false
 			for i < len(sql) {
 				if sql[i] == c {
 					i++
@@ -107,9 +162,13 @@ func expandMacros(sql string, q backend.DataQuery, groupIntervals ...*time.Durat
 						i++
 						continue
 					}
+					closed = true
 					break
 				}
 				i++
+			}
+			if !closed {
+				return "", nil, fmt.Errorf("unterminated SQL quote")
 			}
 			out.WriteString(sql[start:i])
 			continue
@@ -215,6 +274,9 @@ func expandMacros(sql string, q backend.DataQuery, groupIntervals ...*time.Durat
 			if len(args) != 1 || args[0] == "" {
 				return "", nil, fmt.Errorf("%s expects a column", name)
 			}
+			if err := validateMacroColumn(args[0]); err != nil {
+				return "", nil, err
+			}
 			lo, hi := timestamp(from), timestamp(to)
 			if name == "unixEpochFilter" {
 				lo = strconv.FormatInt(from.Unix(), 10)
@@ -228,6 +290,9 @@ func expandMacros(sql string, q backend.DataQuery, groupIntervals ...*time.Durat
 		case "timeGroup", "timeGroupAlias", "unixEpochGroup", "unixEpochGroupAlias":
 			if len(args) < 2 || len(args) > 3 || args[0] == "" {
 				return "", nil, fmt.Errorf("%s expects column, interval and optional fill", name)
+			}
+			if err := validateMacroColumn(args[0]); err != nil {
+				return "", nil, err
 			}
 			intervalArg := strings.Trim(strings.TrimSpace(args[1]), "\"'")
 			if intervalArg == "$__interval" {
