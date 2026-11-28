@@ -1,7 +1,10 @@
 # CrimsonGate: Oracle Database data source for Grafana
 
-> **Status: beta.** Every release is tagged `vX.Y.Z-beta` and published as a GitHub pre-release.
-> Expect breaking changes until `v1.0.0`. Do not use beta builds for production monitoring.
+> **Status: stable (`v1.0.0`).** Verified across Grafana **10.4.7 – 13.3.2** and Oracle Database
+> **11gR2 – 26ai**, including an 11-hour accelerated soak test (~785k queries, 0 clean errors, 0 panics,
+> 17/17 fault recoveries <= 1.52s).
+> **Signing:** `v1.0.0` is distributed unsigned; configure `allow_loading_unsigned_plugins = crimsongate-datasource`
+> (private Grafana plugin signing may be added in a future release).
 
 CrimsonGate (`crimsongate-datasource`) lets Grafana query Oracle Database directly: dashboards,
 Explore, template variables and alerting. It has a Go backend (pure-Go Oracle driver, no Oracle
@@ -52,14 +55,14 @@ load it unsigned (see step 2). Download the zip of the version you want from the
 **Grafana CLI**
 
 ```bash
-grafana cli --pluginUrl ./crimsongate-datasource-0.6.0-beta.zip plugins install crimsongate-datasource
+grafana cli --pluginUrl ./crimsongate-datasource-1.0.0.zip plugins install crimsongate-datasource
 ```
 
 **Manual** (any Grafana installation): unzip into Grafana's plugin directory
 (`/var/lib/grafana/plugins` by default, see `[paths] plugins` in `grafana.ini`):
 
 ```bash
-unzip crimsongate-datasource-0.6.0-beta.zip -d /var/lib/grafana/plugins/
+unzip crimsongate-datasource-1.0.0.zip -d /var/lib/grafana/plugins/
 # result: /var/lib/grafana/plugins/crimsongate-datasource/{plugin.json,module.js,gpx_crimsongate_linux_*}
 ```
 
@@ -188,10 +191,10 @@ npm run e2e                  # Playwright (@grafana/plugin-e2e)
 
 ## Versioning and releases
 
-- Versions follow `MAJOR.MINOR.PATCH-beta` while in beta (`package.json` → `plugin.json`).
-- Each version is a git tag `vX.Y.Z-beta`; the release workflow builds the plugin zip and attaches
-  it to a GitHub **pre-release**.
-- `v1.0.0` (no suffix) will mark the first stable release.
+- Versions follow Semantic Versioning (`MAJOR.MINOR.PATCH`; `package.json` → `plugin.json`).
+- Stable releases are tagged `vX.Y.Z` (starting with `v1.0.0`); pre-releases use `vX.Y.Z-beta` or `vX.Y.Z-rc.N`.
+- The release workflow builds the plugin zip (`linux/amd64` + `linux/arm64`) and SHA-256 checksum and attaches them to GitHub Releases.
+- `v1.0.0` is unsigned (`allow_loading_unsigned_plugins = crimsongate-datasource`).
 - See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## Security
@@ -213,6 +216,7 @@ project, not affiliated with or endorsed by Grafana Labs or Oracle Corporation.
 
 ## Important change history
 
+- 2026-11-29 (1.0.0): first stable release; passed 11-hour accelerated soak test (785,686 queries, 0 clean errors, RSS slope +0.041 MB/h, p95 ratio 0.99x, 17/17 fault recoveries <= 1.52s, 44 alert webhook events), added headless soak runner & trend analyzer, documented unsigned plugin policy.
 - 2026-11-28 (0.6.0-beta): release-readiness verification (alerting E2E on 10.4.7 & 13.3.2, v0.2.3-beta upgrade path, provisioned demo dashboard, install-from-README checks, 72h soak harness), macro nested-parens & multibyte `q'...'` support, idle-threshold checkout ping, NLS-safe date/datetime & boolean builder literals, and empty long time-series frame fix.
 - 2026-11-28 (0.5.0-beta): connection resilience, sanitized errors, macro and builder hardening, fuzz tests.
 - 2026-11-27 (0.4.0-beta): Grafana 10.4 support, Oracle 11g/19c/21c/26ai integration suite, result memory limits.

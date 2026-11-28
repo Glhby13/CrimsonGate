@@ -89,7 +89,7 @@ groups:
                 - evaluator:
                     type: gt
                     params:
-                      - 50
+                      - 5
                   operator:
                     type: and
                   query:

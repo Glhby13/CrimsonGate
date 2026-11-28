@@ -190,39 +190,46 @@ print("crimsongate-soak")
 
 sample_plugin_rss_kb() {
   if ! command -v docker >/dev/null 2>&1; then
-    echo "-1:0"
+    echo "-1:0:none"
     return 0
   fi
   if ! docker inspect "$GRAFANA_CONTAINER" >/dev/null 2>&1; then
-    echo "-1:0"
+    echo "-1:0:none"
     return 0
   fi
   docker exec "$GRAFANA_CONTAINER" sh -c '
     rss_sum=0
     proc_cnt=0
+    pids=""
     for s in /proc/[0-9]*/status; do
       [ -r "$s" ] || continue
       name=$(awk "/^Name:/ {print \$2}" "$s" 2>/dev/null || true)
       case "$name" in
         gpx_crimsongate*)
           kb=$(awk "/^VmRSS:/ {print \$2}" "$s" 2>/dev/null || echo 0)
+          pid=$(echo "$s" | cut -d/ -f3)
           rss_sum=$((rss_sum + ${kb:-0}))
           proc_cnt=$((proc_cnt + 1))
+          if [ -z "$pids" ]; then
+            pids="$pid"
+          else
+            pids="${pids};${pid}"
+          fi
           ;;
       esac
     done
     if [ "$proc_cnt" -eq 0 ]; then
-      echo "-1:0"
+      echo "-1:0:none"
     else
-      echo "${rss_sum}:${proc_cnt}"
+      echo "${rss_sum}:${proc_cnt}:${pids}"
     fi
-  ' 2>/dev/null || echo "-1:0"
+  ' 2>/dev/null || echo "-1:0:none"
 }
 
 sample_error_logs() {
   local since_arg="$1"
   if ! command -v docker >/dev/null 2>&1 || ! docker inspect "$GRAFANA_CONTAINER" >/dev/null 2>&1; then
-    echo "-1:-1"
+    echo "-1:-1:-1"
     return 0
   fi
   local logs=""
@@ -232,18 +239,21 @@ sample_error_logs() {
     logs="$(docker logs --tail 500 "$GRAFANA_CONTAINER" 2>&1 || true)"
   fi
   python3 -c '
-import re, sys
+import sys
 text = sys.stdin.read()
 total_err = 0
 plugin_err = 0
+panics = 0
 for line in text.splitlines():
     low = line.lower()
+    if ("panic:" in low) or ("fatal error:" in low) or ("runtime error:" in low):
+        panics += 1
     is_err = ("lvl=eror" in low) or ("level=error" in low) or ("panic:" in low) or ("fatal" in low)
     if is_err:
         total_err += 1
         if "crimsongate" in low:
             plugin_err += 1
-print(f"{total_err}:{plugin_err}")
+print(f"{total_err}:{plugin_err}:{panics}")
 ' <<<"$logs"
 }
 
@@ -378,7 +388,7 @@ except Exception:
 }
 
 if [[ ! -f "$CSV_FILE" ]]; then
-  echo "timestamp_utc,sample_seq,elapsed_sec,plugin_rss_kb,plugin_procs,grafana_goroutines,grafana_alloc_bytes,grafana_heap_inuse_bytes,grafana_sys_bytes,plugin_requests_total,query_latency_ms,query_status,query_detail,query_rows,container_errors,plugin_errors,webhook_events" >"$CSV_FILE"
+  echo "timestamp_utc,sample_seq,elapsed_sec,plugin_rss_kb,plugin_procs,grafana_goroutines,grafana_alloc_bytes,grafana_heap_inuse_bytes,grafana_sys_bytes,plugin_requests_total,query_latency_ms,query_status,query_detail,query_rows,container_errors,plugin_errors,webhook_events,plugin_pids,plugin_panics" >"$CSV_FILE"
 fi
 
 DS_UID="$(resolve_datasource_uid)"
@@ -412,19 +422,19 @@ while true; do
   ELAPSED="$(( NOW_EPOCH - START_EPOCH ))"
   TS_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-  IFS=':' read -r RSS_KB PROC_CNT <<<"$(sample_plugin_rss_kb)"
+  IFS=':' read -r RSS_KB PROC_CNT PLUGIN_PIDS <<<"$(sample_plugin_rss_kb)"
   IFS=':' read -r GOROUTINES ALLOC_B HEAP_INUSE_B SYS_B PLUGIN_REQS <<<"$(sample_go_metrics)"
   IFS=':' read -r QUERY_LAT_MS QUERY_STATUS QUERY_DETAIL QUERY_ROWS <<<"$(sample_query_latency "$DS_UID")"
-  IFS=':' read -r TOTAL_ERRS PLUGIN_ERRS <<<"$(sample_error_logs "$LAST_TS")"
+  IFS=':' read -r TOTAL_ERRS PLUGIN_ERRS PLUGIN_PANICS <<<"$(sample_error_logs "$LAST_TS")"
   WEBHOOK_CNT="$(sample_webhook_count)"
 
   LAST_TS="$TS_UTC"
 
-  printf '%s,%d,%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+  printf '%s,%d,%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
     "$TS_UTC" "$SEQ" "$ELAPSED" "$RSS_KB" "$PROC_CNT" \
     "$GOROUTINES" "$ALLOC_B" "$HEAP_INUSE_B" "$SYS_B" "$PLUGIN_REQS" \
     "$QUERY_LAT_MS" "$QUERY_STATUS" "$QUERY_DETAIL" "$QUERY_ROWS" \
-    "$TOTAL_ERRS" "$PLUGIN_ERRS" "$WEBHOOK_CNT" >>"$CSV_FILE"
+    "$TOTAL_ERRS" "$PLUGIN_ERRS" "$WEBHOOK_CNT" "$PLUGIN_PIDS" "$PLUGIN_PANICS" >>"$CSV_FILE"
 
   python3 -c '
 import json, sys
@@ -447,12 +457,14 @@ rec = {
     "container_errors": int(a[14]),
     "plugin_errors": int(a[15]),
     "webhook_events": int(a[16]),
+    "plugin_pids": a[17],
+    "plugin_panics": int(a[18]),
 }
 print(json.dumps(rec, separators=(",", ":")))
 ' "$TS_UTC" "$SEQ" "$ELAPSED" "$RSS_KB" "$PROC_CNT" \
   "$GOROUTINES" "$ALLOC_B" "$HEAP_INUSE_B" "$SYS_B" "$PLUGIN_REQS" \
   "$QUERY_LAT_MS" "$QUERY_STATUS" "$QUERY_DETAIL" "$QUERY_ROWS" \
-  "$TOTAL_ERRS" "$PLUGIN_ERRS" "$WEBHOOK_CNT" >>"$JSONL_FILE"
+  "$TOTAL_ERRS" "$PLUGIN_ERRS" "$WEBHOOK_CNT" "$PLUGIN_PIDS" "$PLUGIN_PANICS" >>"$JSONL_FILE"
 
   if [[ "$ONCE" -eq 1 ]]; then
     break

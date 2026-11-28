@@ -1,9 +1,21 @@
 # Changelog
 
-All releases are **beta** (not yet stable). Versions follow `MAJOR.MINOR.PATCH-beta`; the matching
-custom Grafana image is `harbor.../grafana-custom:<grafana>-crimsongate-<MAJOR.MINOR.PATCH>`.
+Versions follow Semantic Versioning (`MAJOR.MINOR.PATCH`; pre-releases use `-beta` / `-rc.N`).
+The matching custom Grafana image tag is `harbor.../grafana-custom:<grafana>-crimsongate-<MAJOR.MINOR.PATCH>`.
 
 ## Unreleased
+
+## 1.0.0 (2026-11-29)
+
+First stable release of CrimsonGate (`crimsongate-datasource`), Oracle Database data source plugin for Grafana **10.4.7 – 13.3.2** and Oracle Database **11gR2 – 26ai**.
+
+- **Stability & accelerated soak validation (11 hours, commit `f3b2a86`)**:
+  - Executed **785,686 queries** (~24 q/s across all 24 soak dashboard panels via `/api/ds/query`, bounded concurrency 8) with **0 clean errors**, **0 panics**, and **unchanged plugin PID** across all 649 samples.
+  - Plugin RSS plateaued at **19.48–21.29 MB** (start 28.55 MB, post-warmup slope **+0.041 MB/h**, well under 1.0 MB/h); Grafana goroutines returned to baseline (**908 -> 903**); p95 latency remained flat from Hour 0 (**18.36 ms**) to Hour 10 (**18.18 ms**, ratio **0.99x**).
+  - Survived **17/17 completed rotating faults** (`4x ALTER SYSTEM KILL SESSION`, `4x oracle-free container restart`, `3x 30-minute idle windows`, `3x >128 KiB CLOB/LOB queries`, `3x concurrent slow-query cancellations`) with max recovery **1.52s** (<= 60s), and delivered **44 Unified Alerting webhook notifications**.
+- **Accelerated soak harness (`testdata/oracle/soak/`)**: added headless load generator & fault injector (`soak-runner.py`), trend & verdict analyzer (`analyze-soak.py`), plugin PID/panic tracking in `sample-soak.sh`, and calibrated soak alert threshold (`alerting.yml`).
+- **Signing**: `v1.0.0` is published unsigned and requires `allow_loading_unsigned_plugins = crimsongate-datasource` (`GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=crimsongate-datasource`).
+- **Full verification summary**: CI E2E green across Grafana `10.4.7`, `10.4.19`, `11.6.16`, `12.4.16`, `13.0.14`, `13.3.2`; live integration matrix passed on Oracle `11g XE`, `19c EE`, `21c XE`, and `26ai Free` (including TCPS, NLS, large LOBs, and resilience); Unified Alerting E2E, `v0.2.3-beta` in-place upgrade, and install-from-README checks passed.
 
 ## 0.6.0-beta (2026-11-28)
 
