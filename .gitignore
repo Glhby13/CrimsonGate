@@ -56,13 +56,12 @@ ci/
 
 __pycache__
 
-# Local AI / agent tooling (kept out of the repository)
+# Local tooling & workspace files
 .claude/
 .codex/
 .gemini/
 .ai/
 .agents/
-.codegraph/
 AGENTS.md
 CLAUDE.md
 GEMINI.md

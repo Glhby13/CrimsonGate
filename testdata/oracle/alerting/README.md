@@ -1,7 +1,5 @@
 # CrimsonGate Unified Alerting E2E Verification
 
-Author / Agent: Antigravity
-
 Automated end-to-end verification for CrimsonGate with Grafana Unified Alerting across **Grafana 10.4.7** and **Grafana 13.3.2+**.
 
 ## What `verify-alerting.sh` Tests

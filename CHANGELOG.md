@@ -1,7 +1,6 @@
 # Changelog
 
 Versions follow Semantic Versioning (`MAJOR.MINOR.PATCH`; pre-releases use `-beta` / `-rc.N`).
-The matching custom Grafana image tag is `harbor.../grafana-custom:<grafana>-crimsongate-<MAJOR.MINOR.PATCH>`.
 
 ## Unreleased
 
@@ -53,7 +52,7 @@ First stable release of CrimsonGate (`crimsongate-datasource`), Oracle Database 
 
 - E2E tests rewritten for CrimsonGate's config and query editors (connection fields, connection-type switching, Save & test validation error, builder/code modes); they no longer need an Oracle database, so they run in CI against every Grafana version in the matrix.
 - go-ora: `getStrConv` returns an error instead of a nil converter; the vendored upstream `TestEncodeValue` is deterministic (fixed time zone) and its stale TIMESTAMP expectations are skipped.
-- Repository hygiene: local AI-assistant files (`.claude/`, `.codex/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) are no longer tracked and are git-ignored; authoring-tool headers removed from sources and test data.
+- Repository hygiene: standardized source headers and excluded local tooling files from version control.
 
 ## 0.2.3-beta (2026-11-26)
 

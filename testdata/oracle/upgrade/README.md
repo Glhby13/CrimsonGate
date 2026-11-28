@@ -1,7 +1,5 @@
 # CrimsonGate Upgrade Path Verification (`v0.2.3-beta` → Current `dist/`)
 
-Author / Agent: Antigravity
-
 Automated end-to-end verification proving that an existing Grafana deployment running **CrimsonGate `v0.2.3-beta`** can upgrade in place to the current local `dist/` build **without modifying Grafana's SQLite database (`grafana.db`) or re-saving datasources or dashboards**.
 
 ## What `verify-upgrade.sh` Tests
