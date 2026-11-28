@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 )
@@ -21,13 +22,16 @@ func macroTestQuery() backend.DataQuery {
 func FuzzMacroExpansion(f *testing.F) {
 	for _, s := range []string{
 		"", "SELECT $__timeFrom(), $__timeTo() FROM dual", "$__interval $__interval_ms",
-		"$__timeFilter(ts)", "$__unixEpochFilter(t.ep)", "$__unixEpochNanoFilter(ep)",
+		"$__timeFilter(ts)", "$__timeFilter(TRUNC(created_at))", "$__timeFilter(COALESCE(ts1, ts2))",
+		"$__unixEpochFilter(t.ep)", "$__unixEpochFilter(NVL(ts, 0))", "$__unixEpochNanoFilter(ep)",
 		"$__unixEpochFrom() $__unixEpochTo() $__unixEpochNanoFrom() $__unixEpochNanoTo()",
-		"$__timeGroup(ts,'5m',null)", "$__timeGroupAlias(COALESCE(ts,ts2),'1h',previous)",
+		"$__timeGroup(ts,'5m',null)", "$__timeGroup(CAST(ts AS TIMESTAMP), 5m)",
+		"$__timeGroupAlias(COALESCE(ts,ts2),'1h',previous)",
 		"$__unixEpochGroup(ep,'1ms',0)", "$__unixEpochGroupAlias(ep,$__interval,-1.5)",
-		`SELECT q'[it's $__timeFrom()]', "a""b", 'it''s' /* $__bad() */ -- '
+		`SELECT q'[it's $__timeFrom()]', q'§£' $__timeTo()§', Q'—–' $__bad()—', "a""b", 'it''s' /* $__bad() */ -- '
  FROM dual`,
-		"q'", "q'[", "'", `"`, "$__timeGroup(ts,'1m)", "$__bad()", "$__unixEpochFilter($__)", "\x00\xff",
+		"q'", "q'[", "q'§", "q'—", "q'🚀", "q'\xffa\xff'", "'", `"`,
+		"$__timeFilter(ts /* ) ; DROP TABLE x */ )", "$__timeGroup(ts,'1m)", "$__bad()", "$__unixEpochFilter($__)", "\x00\xff",
 	} {
 		f.Add(s)
 	}
@@ -35,6 +39,9 @@ func FuzzMacroExpansion(f *testing.F) {
 		out, _, err := expandMacros(s, macroTestQuery())
 		if err != nil {
 			return
+		}
+		if utf8.ValidString(s) && !utf8.ValidString(out) {
+			t.Fatalf("expansion corrupted valid UTF-8: %q -> %q", s, out)
 		}
 		// Successful output must remain lexically accepted on a second pass. In
 		// particular expansion must not introduce unterminated strings/comments.
@@ -48,9 +55,13 @@ func FuzzMacroArguments(f *testing.F) {
 	for _, args := range [][3]string{
 		{"ts", "5m", "null"}, {`t."Order Date"`, "1h", "previous"},
 		{`"My""Ts"`, "1ms", "0"}, {"COALESCE(ts,ts2)", "$__interval", "-1.5"},
+		{"TRUNC(created_at)", "5m", "null"}, {"NVL(ts, 0)", "5m", "0"},
+		{"CAST(ts AS TIMESTAMP)", "5m", "previous"}, {"COALESCE(NVL(ts1, ts2), ts3)", "1m", "0"},
 		{"ts;DELETE FROM x", "5m", "0"}, {"ts--comment", "5m", "0"},
-		{"ts/*comment*/", "5m", "0"}, {"ts", "1m';DROP TABLE x--", "0"},
-		{"-''-", "5m", "0"}, {"q''", "5m", "0"}, {"ts", "0.0000000001s", "NaN"}, {"ts", "1e999h", "Inf"},
+		{"ts/*comment*/", "5m", "0"}, {"TRUNC(ts /* ) */)", "5m", "0"},
+		{"ts", "1m';DROP TABLE x--", "0"},
+		{"-''-", "5m", "0"}, {"q''", "5m", "0"}, {"q'§x§'", "5m", "0"},
+		{"ts", "0.0000000001s", "NaN"}, {"ts", "1e999h", "Inf"},
 		{`"semi;--safe"`, "5m", "0"}, {"TIMESTAMP '2025-01-01 00:00:00'", "5m", "0"},
 	} {
 		f.Add(args[0], args[1], args[2])

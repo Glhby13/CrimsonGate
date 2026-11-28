@@ -1,0 +1,26 @@
+apiVersion: 1
+
+# Dedicated stable UID datasource for provisioned soak alerting rules.
+# Secrets come from environment variables; never commit real passwords.
+datasources:
+  - name: 'Oracle (CrimsonGate soak)'
+    uid: 'crimsongate-soak'
+    type: 'crimsongate-datasource'
+    access: proxy
+    isDefault: false
+    orgId: 1
+    editable: false
+    jsonData:
+      host: 'oracle'
+      port: 1521
+      connectionType: 'serviceName'
+      serviceName: 'FREEPDB1'
+      user: 'GRAFANA_RO'
+      tlsMode: 'disable'
+      maxOpenConns: 10
+      maxIdleConns: 2
+      connMaxLifetimeSeconds: 14400
+      queryTimeoutSeconds: 60
+      maxRows: 100000
+    secureJsonData:
+      password: '$RO_PASSWORD'

@@ -1,0 +1,1664 @@
+{
+  "uid": "crimsongate-soak",
+  "title": "CrimsonGate 72h Soak (24 Panels)",
+  "description": "24-panel 10s auto-refresh soak test dashboard exercising CrimsonGate Oracle queries, macros, variables, and type conversions.",
+  "tags": [
+    "crimsongate",
+    "oracle",
+    "soak"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "10s",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "DS_ORACLE",
+        "label": "Oracle Datasource",
+        "type": "datasource",
+        "query": "crimsongate-datasource",
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "refresh": 1,
+        "regex": ""
+      },
+      {
+        "name": "host",
+        "label": "Host",
+        "type": "query",
+        "datasource": {
+          "type": "crimsongate-datasource",
+          "uid": "${DS_ORACLE}"
+        },
+        "definition": "SELECT DISTINCT host AS \"__text\", host AS \"__value\" FROM CG_METRICS.SERVER_METRICS WHERE host LIKE $__searchFilter ORDER BY 1",
+        "query": {
+          "refId": "OracleVariableQueryEditor-VariableQuery",
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT DISTINCT host AS \"__text\", host AS \"__value\" FROM CG_METRICS.SERVER_METRICS WHERE host LIKE $__searchFilter ORDER BY 1"
+        },
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "allValue": "",
+        "hide": 0,
+        "includeAll": true,
+        "multi": true,
+        "options": [],
+        "refresh": 1,
+        "sort": 1
+      },
+      {
+        "name": "city",
+        "label": "Customer City",
+        "type": "query",
+        "datasource": {
+          "type": "crimsongate-datasource",
+          "uid": "${DS_ORACLE}"
+        },
+        "definition": "SELECT DISTINCT city || ' City' AS \"__text\", city AS \"__value\" FROM CG_SALES.CUSTOMERS WHERE city IS NOT NULL AND city LIKE $__searchFilter ORDER BY 2",
+        "query": {
+          "refId": "OracleVariableQueryEditor-VariableQuery",
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT DISTINCT city || ' City' AS \"__text\", city AS \"__value\" FROM CG_SALES.CUSTOMERS WHERE city IS NOT NULL AND city LIKE $__searchFilter ORDER BY 2"
+        },
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "allValue": "",
+        "hide": 0,
+        "includeAll": true,
+        "multi": true,
+        "options": [],
+        "refresh": 1,
+        "sort": 1
+      },
+      {
+        "name": "order_status",
+        "label": "Order Status",
+        "type": "query",
+        "datasource": {
+          "type": "crimsongate-datasource",
+          "uid": "${DS_ORACLE}"
+        },
+        "definition": "SELECT DISTINCT status AS \"__text\", status AS \"__value\" FROM CG_SALES.ORDERS WHERE status LIKE UPPER($__searchFilter) ORDER BY 1",
+        "query": {
+          "refId": "OracleVariableQueryEditor-VariableQuery",
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT DISTINCT status AS \"__text\", status AS \"__value\" FROM CG_SALES.ORDERS WHERE status LIKE UPPER($__searchFilter) ORDER BY 1"
+        },
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "allValue": "",
+        "hide": 0,
+        "includeAll": true,
+        "multi": true,
+        "options": [],
+        "refresh": 1,
+        "sort": 1
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Soak [01] Metric Sample Count",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT COUNT(*) AS metric_rows FROM CG_METRICS.SERVER_METRICS WHERE $__timeFilter(ts) AND host IN ($host)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Soak [02] Mean CPU (%)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT ROUND(AVG(cpu), 2) AS avg_cpu FROM CG_METRICS.SERVER_METRICS WHERE $__timeFilter(ts) AND host IN ($host)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Soak [03] Max CPU (%)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT MAX(cpu) AS max_cpu FROM CG_METRICS.SERVER_METRICS WHERE $__timeFilter(ts) AND host IN ($host)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Soak [04] Avg Memory (Bytes)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT ROUND(AVG(mem), 0) AS avg_mem FROM CG_METRICS.SERVER_METRICS WHERE $__timeFilter(ts) AND host IN ($host)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Soak [05] Filtered Orders Count",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT COUNT(*) AS order_cnt FROM CG_SALES.ORDERS o JOIN CG_SALES.CUSTOMERS c ON c.customer_id = o.customer_id WHERE $__timeFilter(o.ordered_at) AND c.city IN ($city) AND o.status IN ($order_status)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Soak [06] Filtered Orders Value",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT NVL(SUM(o.amount), 0) AS total_amount FROM CG_SALES.ORDERS o JOIN CG_SALES.CUSTOMERS c ON c.customer_id = o.customer_id WHERE $__timeFilter(o.ordered_at) AND c.city IN ($city) AND o.status IN ($order_status)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Soak [07] Distinct Active Customers",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT COUNT(DISTINCT customer_id) AS customers FROM CG_SALES.CUSTOMERS WHERE city IN ($city)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Soak [08] Paid Orders Ratio (%)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT ROUND(100 * SUM(CASE WHEN status = 'PAID' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0), 2) AS paid_pct FROM CG_SALES.ORDERS WHERE $__timeFilter(ordered_at)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "Soak [09] Total HR Employees",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT COUNT(*) AS employees FROM CG_HR.EMPLOYEES"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "Soak [10] Total Payroll",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT SUM(salary) AS total_payroll FROM CG_HR.EMPLOYEES"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "Soak [11] Median Employee Salary",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT MEDIAN(salary) AS median_salary FROM CG_HR.EMPLOYEES"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Soak [12] Window Span Hours ($__timeFrom/$__timeTo)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT ROUND((EXTRACT(DAY FROM ($__timeTo() - $__timeFrom())) * 24) + EXTRACT(HOUR FROM ($__timeTo() - $__timeFrom())), 1) AS window_hours FROM dual"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Soak [13] Host CPU Avg ($__interval, fill null)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT $__timeGroupAlias(ts, $__interval, null), host, AVG(cpu) AS avg_cpu FROM CG_METRICS.SERVER_METRICS WHERE $__timeFilter(ts) AND host IN ($host) GROUP BY $__timeGroup(ts, $__interval, null), host ORDER BY 1, 2"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 4,
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Soak [14] Host CPU Max (1h bucket, fill 0)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT $__timeGroupAlias(ts, '1h', 0), host, MAX(cpu) AS max_cpu FROM CG_METRICS.SERVER_METRICS WHERE $__timeFilter(ts) AND host IN ($host) GROUP BY $__timeGroup(ts, '1h', 0), host ORDER BY 1, 2"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 4,
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Soak [15] Host Memory Avg (2h bucket, fill previous)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 15
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT $__timeGroupAlias(ts, '2h', previous), host, AVG(mem) AS avg_mem FROM CG_METRICS.SERVER_METRICS WHERE $__timeFilter(ts) AND host IN ($host) GROUP BY $__timeGroup(ts, '2h', previous), host ORDER BY 1, 2"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 4,
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Soak [16] Synonym SERVER_METRICS Min/Max Envelope",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 15
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT $__timeGroupAlias(ts, '3h'), MIN(cpu) AS min_cpu, AVG(cpu) AS mean_cpu, MAX(cpu) AS max_cpu FROM SERVER_METRICS WHERE $__timeFilter(ts) AND host IN ($host) GROUP BY $__timeGroup(ts, '3h') ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 4,
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Soak [17] Orders Count by Status (6h bucket)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 22
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT $__timeGroupAlias(o.ordered_at, '6h', 0), o.status, COUNT(*) AS order_cnt FROM CG_SALES.ORDERS o JOIN CG_SALES.CUSTOMERS c ON c.customer_id = o.customer_id WHERE $__timeFilter(o.ordered_at) AND c.city IN ($city) AND o.status IN ($order_status) GROUP BY $__timeGroup(o.ordered_at, '6h', 0), o.status ORDER BY 1, 2"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 50,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 4,
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Soak [18] Orders Revenue by City (12h bucket)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 22
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT $__timeGroupAlias(o.ordered_at, '12h', 0), c.city, SUM(o.amount) AS city_revenue FROM CG_SALES.ORDERS o JOIN CG_SALES.CUSTOMERS c ON c.customer_id = o.customer_id WHERE $__timeFilter(o.ordered_at) AND c.city IN ($city) AND o.status IN ($order_status) GROUP BY $__timeGroup(o.ordered_at, '12h', 0), c.city ORDER BY 1, 2"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 4,
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 19,
+      "type": "table",
+      "title": "Soak [19] Host Telemetry Rollup (CG_METRICS)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 29
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT host, COUNT(*) AS samples, ROUND(MIN(cpu), 2) AS min_cpu, ROUND(AVG(cpu), 2) AS avg_cpu, ROUND(MAX(cpu), 2) AS max_cpu, ROUND(STDDEV(cpu), 2) AS stddev_cpu, MAX(mem) AS max_mem FROM CG_METRICS.SERVER_METRICS WHERE $__timeFilter(ts) AND host IN ($host) GROUP BY host ORDER BY host"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false
+        }
+      }
+    },
+    {
+      "id": 20,
+      "type": "table",
+      "title": "Soak [20] City & Status Sales Matrix (CG_SALES)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 29
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT c.city, o.status, COUNT(*) AS orders, SUM(o.amount) AS total_amount, ROUND(AVG(o.amount), 2) AS avg_amount FROM CG_SALES.ORDERS o JOIN CG_SALES.CUSTOMERS c ON c.customer_id = o.customer_id WHERE $__timeFilter(o.ordered_at) AND c.city IN ($city) AND o.status IN ($order_status) GROUP BY c.city, o.status ORDER BY c.city, o.status"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false
+        }
+      }
+    },
+    {
+      "id": 21,
+      "type": "table",
+      "title": "Soak [21] Customer Order Summary View (ORDER_SUMMARY)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 29
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT s.customer_id, s.customer_name, c.city, s.order_count, s.total_amount FROM CG_SALES.ORDER_SUMMARY s JOIN CG_SALES.CUSTOMERS c ON c.customer_id = s.customer_id WHERE c.city IN ($city) AND s.customer_id <= 25 ORDER BY s.total_amount DESC, s.customer_id"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false
+        }
+      }
+    },
+    {
+      "id": 22,
+      "type": "table",
+      "title": "Soak [22] Recent Orders Feed (CG_SALES.ORDERS)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 36
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT * FROM (SELECT o.order_id, c.customer_name, c.city, o.status, o.amount, o.ordered_at FROM CG_SALES.ORDERS o JOIN CG_SALES.CUSTOMERS c ON c.customer_id = o.customer_id WHERE $__timeFilter(o.ordered_at) AND c.city IN ($city) AND o.status IN ($order_status) ORDER BY o.ordered_at DESC) WHERE ROWNUM <= 20"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false
+        }
+      }
+    },
+    {
+      "id": 23,
+      "type": "table",
+      "title": "Soak [23] Top Paid Employees & Tenure (CG_HR)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 36
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT * FROM (SELECT e.employee_id, e.employee_name, d.department_name, e.hired_on, e.salary FROM CG_HR.EMPLOYEES e JOIN CG_HR.DEPARTMENTS d ON d.department_id = e.department_id ORDER BY e.salary DESC, e.employee_id ASC) WHERE ROWNUM <= 20"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false
+        }
+      }
+    },
+    {
+      "id": 24,
+      "type": "table",
+      "title": "Soak [24] Oracle Type Zoo Scalars, Unicode & Intervals",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 36
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT id, integer_value, decimal_value, float_value, double_value, varchar_value, nvarchar_value, char_value, nchar_value, raw_value, date_value, timestamp_value, timestamptz_value, timestampltz_value, intervalym_value, intervalds_value FROM CG_METRICS.TYPE_ZOO ORDER BY id"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false
+        }
+      }
+    }
+  ]
+}

@@ -180,7 +180,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 		}
 		promoteForFill(frame, fill)
 		schema := frame.TimeSeriesSchema()
-		if schema.Type == data.TimeSeriesTypeLong {
+		if schema.Type == data.TimeSeriesTypeLong && frame.Rows() > 0 {
 			meta := frame.Meta
 			frame, err = data.LongToWideWithLimit(frame, fill, min(int64(10000000), int64(d.settings.MaxRows)*int64(len(frame.Fields))))
 			if err != nil {

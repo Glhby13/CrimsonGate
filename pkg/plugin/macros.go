@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var intervalPattern = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)(ms|s|m|h|d|w|M|y)$`)
@@ -129,9 +130,19 @@ func expandMacros(sql string, q backend.DataQuery, groupIntervals ...*time.Durat
 	var fill *data.FillMissing
 	for i := 0; i < len(sql); {
 		// SQL strings, quoted identifiers and comments are opaque.
-		if i+2 < len(sql) && (sql[i] == 'q' || sql[i] == 'Q') && sql[i+1] == '\'' {
-			end := sql[i+2]
-			switch end {
+		if i+1 < len(sql) && (sql[i] == 'q' || sql[i] == 'Q') && sql[i+1] == '\'' {
+			if i+2 >= len(sql) {
+				return "", nil, fmt.Errorf("unterminated Oracle quoted string")
+			}
+			delim, width := utf8.DecodeRuneInString(sql[i+2:])
+			if delim == utf8.RuneError && width == 1 {
+				return "", nil, fmt.Errorf("invalid UTF-8 in Oracle quoted string delimiter")
+			}
+			if delim == ' ' || delim == '\t' || delim == '\n' || delim == '\r' || delim == 0 {
+				return "", nil, fmt.Errorf("invalid Oracle quoted string delimiter")
+			}
+			end := delim
+			switch delim {
 			case '[':
 				end = ']'
 			case '{':
@@ -141,11 +152,13 @@ func expandMacros(sql string, q backend.DataQuery, groupIntervals ...*time.Durat
 			case '<':
 				end = '>'
 			}
-			j := strings.Index(sql[i+3:], string([]byte{end, '\''}))
+			closer := string(end) + "'"
+			bodyStart := i + 2 + width
+			j := strings.Index(sql[bodyStart:], closer)
 			if j < 0 {
 				return "", nil, fmt.Errorf("unterminated Oracle quoted string")
 			}
-			j += i + 5
+			j += bodyStart + len(closer)
 			out.WriteString(sql[i:j])
 			i = j
 			continue
@@ -194,8 +207,12 @@ func expandMacros(sql string, q backend.DataQuery, groupIntervals ...*time.Durat
 			continue
 		}
 		if !strings.HasPrefix(sql[i:], "$__") {
-			out.WriteByte(sql[i])
-			i++
+			_, width := utf8.DecodeRuneInString(sql[i:])
+			if width <= 0 {
+				width = 1
+			}
+			out.WriteString(sql[i : i+width])
+			i += width
 			continue
 		}
 		start := i
@@ -233,6 +250,15 @@ func expandMacros(sql string, q backend.DataQuery, groupIntervals ...*time.Durat
 					}
 				}
 			} else {
+				// Reject SQL comments inside macro arguments before scanning parentheses
+				// so a comment containing ')' cannot prematurely terminate the macro call
+				// and smuggle statement separators after the remainder of the argument.
+				if strings.HasPrefix(sql[i:], "--") || strings.HasPrefix(sql[i:], "/*") || strings.HasPrefix(sql[i:], "*/") {
+					return "", nil, fmt.Errorf("SQL comments are unsupported in macro %s", name)
+				}
+				if (c == 'q' || c == 'Q') && i+1 < len(sql) && sql[i+1] == '\'' {
+					return "", nil, fmt.Errorf("alternative Oracle quoting is unsupported in macro %s", name)
+				}
 				switch c {
 				case '\'', '"':
 					quote = c

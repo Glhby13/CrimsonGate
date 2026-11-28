@@ -409,6 +409,18 @@ func TestResilientConnDiscardsBrokenIdleAtCheckoutAndRecovers(t *testing.T) {
 			var firstConn *stubConn
 			var failIdle atomic.Bool
 			var queryCallsOnFirst atomic.Int64
+			nowMu := sync.Mutex{}
+			fakeNow := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+			nowFn := func() time.Time {
+				nowMu.Lock()
+				defer nowMu.Unlock()
+				return fakeNow
+			}
+			advanceClock := func(d time.Duration) {
+				nowMu.Lock()
+				fakeNow = fakeNow.Add(d)
+				nowMu.Unlock()
+			}
 
 			sc := &stubConnector{
 				connect: func(attempt int64) (driver.Conn, error) {
@@ -426,7 +438,7 @@ func TestResilientConnDiscardsBrokenIdleAtCheckoutAndRecovers(t *testing.T) {
 							return &stubRows{val: attempt}, nil
 						}
 					}
-					return newResilientConn(&pingableStubConn{stubConn: conn}, nil, 50*time.Millisecond), nil
+					return newResilientConnWithOptions(&pingableStubConn{stubConn: conn}, nil, 50*time.Millisecond, defaultPingIdleThreshold, nowFn), nil
 				},
 			}
 
@@ -441,7 +453,8 @@ func TestResilientConnDiscardsBrokenIdleAtCheckoutAndRecovers(t *testing.T) {
 				t.Fatalf("warmup query failed: v=%d err=%v", v, err)
 			}
 
-			// 2. Simulate DB stop/restart breaking idle connection #1.
+			// 2. Simulate connection sitting idle past pingIdleThreshold and DB stop/restart.
+			advanceClock(defaultPingIdleThreshold + time.Second)
 			failIdle.Store(true)
 
 			// 3. Next query detects dead idle conn in ResetSession before sending SQL,
@@ -1001,5 +1014,213 @@ func TestResilientConnKeepsHealthyConnOnNormalSQLErrorAndORA01013(t *testing.T) 
 				t.Fatalf("connection should remain valid after %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestResilientConnCheckoutPingIdleThreshold(t *testing.T) {
+	const threshold = 5 * time.Second
+
+	var nowMu sync.Mutex
+	fakeNow := time.Date(2026, 11, 28, 16, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return fakeNow
+	}
+	advance := func(d time.Duration) {
+		nowMu.Lock()
+		fakeNow = fakeNow.Add(d)
+		nowMu.Unlock()
+	}
+
+	var pingCalls atomic.Int64
+	var failPing atomic.Bool
+	var firstConn *stubConn
+
+	sc := &stubConnector{
+		connect: func(attempt int64) (driver.Conn, error) {
+			conn := &stubConn{id: attempt}
+			if attempt == 1 {
+				firstConn = conn
+				conn.pingFn = func(context.Context) error {
+					pingCalls.Add(1)
+					if failPing.Load() {
+						return errors.New("ORA-03113: end-of-file on communication channel")
+					}
+					return nil
+				}
+			}
+			return newResilientConnWithOptions(&pingableStubConn{stubConn: conn}, nil, 50*time.Millisecond, threshold, nowFn), nil
+		},
+	}
+
+	db := sql.OpenDB(sc)
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	// 1. First query dials fresh connection #1 (no ResetSession on initial dial).
+	var v int64
+	if err := db.QueryRowContext(context.Background(), "SELECT 1 FROM dual").Scan(&v); err != nil || v != 1 {
+		t.Fatalf("initial query failed: v=%d err=%v", v, err)
+	}
+	if got := pingCalls.Load(); got != 0 {
+		t.Fatalf("pingCalls after initial dial = %d, want 0", got)
+	}
+
+	// 2. Fresh checkouts within threshold skip redundant PingContext round-trips,
+	//    and each healthy query refreshes the activity timestamp.
+	for i := 0; i < 4; i++ {
+		advance(2 * time.Second) // < 5s threshold since previous healthy activity
+		if err := db.QueryRowContext(context.Background(), "SELECT 1 FROM dual").Scan(&v); err != nil || v != 1 {
+			t.Fatalf("fresh checkout #%d failed: v=%d err=%v", i+1, v, err)
+		}
+		if got := pingCalls.Load(); got != 0 {
+			t.Fatalf("fresh checkout #%d triggered redundant ping (pingCalls=%d)", i+1, got)
+		}
+	}
+
+	// 3. ExecContext also refreshes healthy activity; subsequent fresh checkout skips ping.
+	advance(2 * time.Second)
+	if _, err := db.ExecContext(context.Background(), "BEGIN NULL; END;"); err != nil {
+		t.Fatalf("ExecContext failed: %v", err)
+	}
+	advance(3 * time.Second)
+	if err := db.QueryRowContext(context.Background(), "SELECT 1 FROM dual").Scan(&v); err != nil || v != 1 {
+		t.Fatalf("checkout after ExecContext failed: v=%d err=%v", v, err)
+	}
+	if got := pingCalls.Load(); got != 0 {
+		t.Fatalf("checkout after recent ExecContext triggered redundant ping (pingCalls=%d)", got)
+	}
+
+	// 4. Connection idle >= threshold triggers Ping on checkout and updates lastHealthy
+	//    so an immediate follow-up checkout skips ping again.
+	advance(threshold)
+	if err := db.QueryRowContext(context.Background(), "SELECT 1 FROM dual").Scan(&v); err != nil || v != 1 {
+		t.Fatalf("idle healthy checkout failed: v=%d err=%v", v, err)
+	}
+	if got := pingCalls.Load(); got != 1 {
+		t.Fatalf("idle checkout pingCalls = %d, want 1", got)
+	}
+	advance(1 * time.Second)
+	if err := db.QueryRowContext(context.Background(), "SELECT 1 FROM dual").Scan(&v); err != nil || v != 1 {
+		t.Fatalf("post-idle fresh checkout failed: v=%d err=%v", v, err)
+	}
+	if got := pingCalls.Load(); got != 1 {
+		t.Fatalf("post-idle fresh checkout triggered redundant ping (pingCalls=%d)", got)
+	}
+
+	// 5. Connection idle >= threshold whose Ping fails is discarded pre-send and replaced by conn #2.
+	advance(threshold + time.Second)
+	failPing.Store(true)
+	if err := db.QueryRowContext(context.Background(), "SELECT 1 FROM dual").Scan(&v); err != nil || v != 2 {
+		t.Fatalf("idle broken checkout did not recover on conn #2: v=%d err=%v", v, err)
+	}
+	if got := pingCalls.Load(); got != 2 {
+		t.Fatalf("pingCalls after broken idle checkout = %d, want 2", got)
+	}
+	if !firstConn.closed.Load() {
+		t.Fatal("broken idle connection #1 was not closed")
+	}
+
+	// 6. Explicit db.PingContext always executes driver Ping even when connection is fresh.
+	var conn2Pings atomic.Int64
+	rc2 := newResilientConnWithOptions(&pingableStubConn{stubConn: &stubConn{
+		pingFn: func(context.Context) error {
+			conn2Pings.Add(1)
+			return nil
+		},
+	}}, nil, 50*time.Millisecond, threshold, nowFn)
+	if err := rc2.Ping(context.Background()); err != nil || conn2Pings.Load() != 1 {
+		t.Fatalf("explicit Ping did not probe inner Pinger: pings=%d err=%v", conn2Pings.Load(), err)
+	}
+
+	// 7. Buffered Rows.Next / Rows.Close do NOT refresh lastHealthyNano: if the caller
+	//    holds rows past threshold before reading/closing, the next checkout still pings.
+	var rowClosePings atomic.Int64
+	scRows := &stubConnector{
+		connect: func(attempt int64) (driver.Conn, error) {
+			conn := &stubConn{
+				id: attempt,
+				pingFn: func(context.Context) error {
+					rowClosePings.Add(1)
+					return nil
+				},
+			}
+			return newResilientConnWithOptions(&pingableStubConn{stubConn: conn}, nil, 50*time.Millisecond, threshold, nowFn), nil
+		},
+	}
+	dbRows := sql.OpenDB(scRows)
+	defer func() { _ = dbRows.Close() }()
+	dbRows.SetMaxOpenConns(1)
+	dbRows.SetMaxIdleConns(1)
+
+	rows, err := dbRows.QueryContext(context.Background(), "SELECT 1 FROM dual")
+	if err != nil {
+		t.Fatalf("query for rows failed: %v", err)
+	}
+	// Caller spends longer than threshold consuming buffered rows & closing.
+	advance(threshold + time.Second)
+	for rows.Next() {
+		if err := rows.Scan(&v); err != nil {
+			t.Fatalf("scan failed: %v", err)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("rows.Close failed: %v", err)
+	}
+	// Next checkout must ping because last server round-trip was > threshold ago.
+	if err := dbRows.QueryRowContext(context.Background(), "SELECT 1 FROM dual").Scan(&v); err != nil || v != 1 {
+		t.Fatalf("post-rows-close query failed: v=%d err=%v", v, err)
+	}
+	if got := rowClosePings.Load(); got != 1 {
+		t.Fatalf("rowClosePings = %d, want 1 (buffered Next/Close must not suppress checkout ping)", got)
+	}
+
+	// 8. Within-threshold tradeoff: a connection that dies < threshold skips proactive checkout
+	//    ping; if its next query fails pre-send (zero bytes written), database/sql discards it
+	//    and retries transparently on a fresh connection.
+	var withinPings atomic.Int64
+	var killConn1 atomic.Bool
+	scWithin := &stubConnector{
+		connect: func(attempt int64) (driver.Conn, error) {
+			conn := &stubConn{
+				id: attempt,
+				pingFn: func(context.Context) error {
+					withinPings.Add(1)
+					return nil
+				},
+				queryFn: func(context.Context, string) (driver.Rows, error) {
+					if attempt == 1 && killConn1.Load() {
+						return nil, errors.New("ORA-03113: end-of-file on communication channel")
+					}
+					return &stubRows{val: attempt}, nil
+				},
+			}
+			// Pass a trackedConn over net.Pipe with 0 writes so pre-send error classifies as ErrBadConn.
+			c1, c2 := net.Pipe()
+			t.Cleanup(func() {
+				_ = c1.Close()
+				_ = c2.Close()
+			})
+			tc := &trackedConn{Conn: c1}
+			return newResilientConnWithOptions(&pingableStubConn{stubConn: conn}, func() net.Conn { return tc }, 50*time.Millisecond, threshold, nowFn), nil
+		},
+	}
+	dbWithin := sql.OpenDB(scWithin)
+	defer func() { _ = dbWithin.Close() }()
+	dbWithin.SetMaxOpenConns(1)
+	dbWithin.SetMaxIdleConns(1)
+
+	if err := dbWithin.QueryRowContext(context.Background(), "SELECT 1 FROM dual").Scan(&v); err != nil || v != 1 {
+		t.Fatalf("within-threshold initial query failed: v=%d err=%v", v, err)
+	}
+	killConn1.Store(true)
+	advance(1 * time.Second) // < threshold: skips proactive ping
+	if err := dbWithin.QueryRowContext(context.Background(), "SELECT 1 FROM dual").Scan(&v); err != nil || v != 2 {
+		t.Fatalf("within-threshold pre-send failure did not recover on conn #2: v=%d err=%v", v, err)
+	}
+	if got := withinPings.Load(); got != 0 {
+		t.Fatalf("within-threshold checkout triggered unexpected ping (pings=%d)", got)
 	}
 }

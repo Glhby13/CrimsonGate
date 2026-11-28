@@ -1,0 +1,18 @@
+# Compose overlay for CrimsonGate 72h soak test and demo dashboard provisioning.
+# Usage (from repository root):
+#   docker compose -f docker-compose.yaml -f testdata/oracle/soak/docker-compose.soak.yaml \
+#     --profile oracle-free --profile alert-webhook up -d
+
+services:
+  grafana:
+    environment:
+      RO_PASSWORD: ${RO_PASSWORD:-}
+      GF_METRICS_ENABLED: 'true'
+      GF_UNIFIED_ALERTING_ENABLED: 'true'
+      GF_ALERTING_ENABLED: 'false'
+    volumes:
+      - ./testdata/oracle/dashboards/dashboards.yml:/etc/grafana/provisioning/dashboards/crimsongate-demo.yml:ro
+      - ./testdata/oracle/dashboards/crimsongate-demo.json:/etc/grafana/provisioning/dashboards/crimsongate-demo/crimsongate-demo.json:ro
+      - ./testdata/oracle/soak/crimsongate-soak.json:/etc/grafana/provisioning/dashboards/crimsongate-demo/crimsongate-soak.json:ro
+      - ./testdata/oracle/soak/alerting.yml:/etc/grafana/provisioning/alerting/crimsongate-soak.yml:ro
+      - ./testdata/oracle/soak/datasources-soak.yml:/etc/grafana/provisioning/datasources/crimsongate-soak.yml:ro

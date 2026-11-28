@@ -20,9 +20,10 @@ Instant Client needed) and a SQL editor with a visual query builder.
 - **Alerting**: backend data source, so queries run in Grafana alert rules.
 - **Connections**: service name, SID or full TNS descriptor; TCPS (TLS) with CA / client
   certificates; connection pool, query timeout and row limit settings.
-- **Local integration harness**: serial Oracle 11g/19c/21c/26ai Compose profiles,
-  seeded read-only fixtures, TCPS verification and `mage integration` (see
-  [testdata/oracle](testdata/oracle/README.md)). Full live matrix validation is in progress.
+- **Local integration & release-readiness harness**: serial Oracle 11g/19c/21c/26ai Compose profiles,
+  seeded read-only fixtures, TCPS verification, `mage integration`, provisioned demo dashboard,
+  Unified Alerting E2E, `v0.2.3-beta` upgrade verifier, and a 72-hour soak harness (see
+  [testdata/oracle](testdata/oracle/README.md)).
 - **Safety**: passwords and certificates are stored in Grafana's encrypted `secureJsonData`;
   read-only user recommended; row and time limits enforced in the backend.
 
@@ -30,7 +31,7 @@ Instant Client needed) and a SQL editor with a visual query builder.
 
 | Component | Supported |
 |---|---|
-| Grafana | **13.x** today (`grafanaDependency >= 13.0.0`, built and tested on 13.3.2). Support for **10.4 LTS – 12.x** is planned for a later beta; until then older versions are not supported. |
+| Grafana | **10.4.7 – 13.3.2** (`grafanaDependency >= 10.4.7`; CI E2E verified on 10.4.7, 10.4.19, 11.6.16, 12.4.16, 13.0.14, 13.3.2). |
 | Oracle Database | 11gR2 (11.2) and later: 12c, 18c, 19c, 21c, 23ai / 26ai. Row limiting uses `FETCH FIRST` on 12c+ and `ROWNUM` on 11g. |
 | Grafana server OS/arch | Linux `amd64` and `arm64` (backend binaries `gpx_crimsongate_linux_*`). |
 
@@ -51,14 +52,14 @@ load it unsigned (see step 2). Download the zip of the version you want from the
 **Grafana CLI**
 
 ```bash
-grafana cli --pluginUrl ./crimsongate-datasource-0.2.2-beta.zip plugins install crimsongate-datasource
+grafana cli --pluginUrl ./crimsongate-datasource-0.6.0-beta.zip plugins install crimsongate-datasource
 ```
 
 **Manual** (any Grafana installation): unzip into Grafana's plugin directory
 (`/var/lib/grafana/plugins` by default, see `[paths] plugins` in `grafana.ini`):
 
 ```bash
-unzip crimsongate-datasource-0.2.2-beta.zip -d /var/lib/grafana/plugins/
+unzip crimsongate-datasource-0.6.0-beta.zip -d /var/lib/grafana/plugins/
 # result: /var/lib/grafana/plugins/crimsongate-datasource/{plugin.json,module.js,gpx_crimsongate_linux_*}
 ```
 
@@ -72,9 +73,10 @@ docker run -d -p 3000:3000 \
 ```
 
 **Kubernetes / offline servers**: bake the plugin into your Grafana image (copy it to
-`/usr/share/grafana/data/plugins-bundled/crimsongate-datasource/`, which an `emptyDir` or PVC on
+`/usr/share/grafana/data/plugins-bundled/crimsongate-datasource/` and set
+`GF_PATHS_PLUGINS=/usr/share/grafana/data/plugins-bundled`, which an `emptyDir` or PVC on
 `/var/lib/grafana` cannot hide), or mount it from a volume. Servers without internet access should
-also set `[plugins] preinstall_disabled = true`.
+also set `[plugins] preinstall_disabled = true` (`GF_PLUGINS_PREINSTALL_DISABLED=true`).
 
 ### 2. Allow the unsigned plugin
 
@@ -211,6 +213,7 @@ project, not affiliated with or endorsed by Grafana Labs or Oracle Corporation.
 
 ## Important change history
 
+- 2026-11-28 (0.6.0-beta): release-readiness verification (alerting E2E on 10.4.7 & 13.3.2, v0.2.3-beta upgrade path, provisioned demo dashboard, install-from-README checks, 72h soak harness), macro nested-parens & multibyte `q'...'` support, idle-threshold checkout ping, NLS-safe date/datetime & boolean builder literals, and empty long time-series frame fix.
 - 2026-11-28 (0.5.0-beta): connection resilience, sanitized errors, macro and builder hardening, fuzz tests.
 - 2026-11-27 (0.4.0-beta): Grafana 10.4 support, Oracle 11g/19c/21c/26ai integration suite, result memory limits.
 - 2026-11-26: fixed `$__timeGroup` fill modes and empty-LOB handling

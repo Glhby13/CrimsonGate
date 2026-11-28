@@ -25,10 +25,11 @@ import (
 )
 
 const (
-	defaultBreakGrace      = 500 * time.Millisecond
-	defaultDialKeepAlive   = 30 * time.Second
-	defaultConnMaxLifetime = 4 * time.Hour
-	defaultConnMaxIdleTime = 5 * time.Minute
+	defaultBreakGrace        = 500 * time.Millisecond
+	defaultDialKeepAlive     = 30 * time.Second
+	defaultConnMaxLifetime   = 4 * time.Hour
+	defaultConnMaxIdleTime   = 5 * time.Minute
+	defaultPingIdleThreshold = 5 * time.Second
 )
 
 func connector(s *models.PluginSettings) (driver.Connector, error) {
@@ -185,15 +186,18 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 // already-transmitted statements), and blackholed sockets unblock promptly after
 // ctx expires during execution or row fetching.
 type resilientConn struct {
-	inner        driver.Conn
-	netConn      func() net.Conn
-	breakGrace   time.Duration
-	bad          atomic.Bool
-	rawCloseOnce sync.Once
-	closeOnce    sync.Once
-	closeErr     error
-	watchMu      sync.Mutex
-	activeStop   func()
+	inner             driver.Conn
+	netConn           func() net.Conn
+	breakGrace        time.Duration
+	pingIdleThreshold time.Duration
+	now               func() time.Time
+	lastHealthyNano   atomic.Int64
+	bad               atomic.Bool
+	rawCloseOnce      sync.Once
+	closeOnce         sync.Once
+	closeErr          error
+	watchMu           sync.Mutex
+	activeStop        func()
 }
 
 var (
@@ -209,10 +213,45 @@ var (
 )
 
 func newResilientConn(inner driver.Conn, netConn func() net.Conn, breakGrace time.Duration) *resilientConn {
+	return newResilientConnWithOptions(inner, netConn, breakGrace, defaultPingIdleThreshold, time.Now)
+}
+
+func newResilientConnWithOptions(inner driver.Conn, netConn func() net.Conn, breakGrace, pingIdleThreshold time.Duration, nowFn func() time.Time) *resilientConn {
 	if breakGrace <= 0 {
 		breakGrace = defaultBreakGrace
 	}
-	return &resilientConn{inner: inner, netConn: netConn, breakGrace: breakGrace}
+	if pingIdleThreshold < 0 {
+		pingIdleThreshold = defaultPingIdleThreshold
+	}
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	rc := &resilientConn{
+		inner:             inner,
+		netConn:           netConn,
+		breakGrace:        breakGrace,
+		pingIdleThreshold: pingIdleThreshold,
+		now:               nowFn,
+	}
+	rc.markHealthy()
+	return rc
+}
+
+func (c *resilientConn) markHealthy() {
+	c.lastHealthyNano.Store(c.now().UnixNano())
+}
+
+func (c *resilientConn) shouldPingOnCheckout() bool {
+	if c.pingIdleThreshold <= 0 {
+		return true
+	}
+	last := c.lastHealthyNano.Load()
+	if last == 0 {
+		return true
+	}
+	idle := c.now().Sub(time.Unix(0, last))
+	// Clock skew backwards or idle past threshold forces a health probe.
+	return idle < 0 || idle >= c.pingIdleThreshold
 }
 
 func (c *resilientConn) writeCounter() (uint64, bool) {
@@ -305,6 +344,7 @@ func (c *resilientConn) Begin() (driver.Tx, error) {
 		preSend := tracked && trackedAfter && writesAfter == writesBefore
 		return nil, c.classifyErr(context.Background(), err, preSend)
 	}
+	c.markHealthy()
 	return tx, nil
 }
 
@@ -325,6 +365,7 @@ func (c *resilientConn) BeginTx(ctx context.Context, opts driver.TxOptions) (dri
 			preSend := tracked && trackedAfter && writesAfter == writesBefore
 			return nil, c.classifyErr(ctx, err, preSend)
 		}
+		c.markHealthy()
 		return tx, nil
 	}
 	return c.Begin()
@@ -350,6 +391,7 @@ func (c *resilientConn) QueryContext(ctx context.Context, query string, args []d
 		preSend := tracked && trackedAfter && writesAfter == writesBefore
 		return nil, c.classifyErr(ctx, err, preSend)
 	}
+	c.markHealthy()
 	if rows == nil {
 		stop()
 		return nil, nil
@@ -382,6 +424,7 @@ func (c *resilientConn) ExecContext(ctx context.Context, query string, args []dr
 		preSend := tracked && trackedAfter && writesAfter == writesBefore
 		return nil, c.classifyErr(ctx, err, preSend)
 	}
+	c.markHealthy()
 	return res, nil
 }
 
@@ -402,6 +445,7 @@ func (c *resilientConn) Ping(ctx context.Context) error {
 	if err != nil {
 		return c.classifyErr(ctx, err, true)
 	}
+	c.markHealthy()
 	return nil
 }
 
@@ -425,15 +469,22 @@ func (c *resilientConn) ResetSession(ctx context.Context) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	// Probe idle connections before statement dispatch so broken idle sessions
-	// (e.g. DB stop/restart) are discarded at checkout rather than replaying SQL.
-	if p, ok := c.inner.(driver.Pinger); ok {
-		stop := c.watchContext(ctx)
-		err := p.Ping(ctx)
-		stop()
-		if err != nil {
-			c.bad.Store(true)
-			return driver.ErrBadConn
+	// Probe idle connections past pingIdleThreshold before statement dispatch so
+	// broken idle sessions (e.g. DB stop/restart) are discarded at checkout while
+	// fresh checkouts after recent server round-trips skip redundant pings.
+	// Tradeoff: a connection that dies within pingIdleThreshold skips this proactive
+	// ping and instead surfaces its error on the next operation (pre-send errors still
+	// return driver.ErrBadConn so database/sql retries transparently on a fresh conn).
+	if c.shouldPingOnCheckout() {
+		if p, ok := c.inner.(driver.Pinger); ok {
+			stop := c.watchContext(ctx)
+			err := p.Ping(ctx)
+			stop()
+			if err != nil {
+				c.bad.Store(true)
+				return driver.ErrBadConn
+			}
+			c.markHealthy()
 		}
 	}
 	return nil

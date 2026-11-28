@@ -1,0 +1,98 @@
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: crimsongate-soak-webhook
+    receivers:
+      - uid: cg_soak_webhook_rx
+        type: webhook
+        disableResolveMessage: false
+        settings:
+          url: http://alert-webhook:8080/alerts
+          httpMethod: POST
+
+policies:
+  - orgId: 1
+    receiver: crimsongate-soak-webhook
+    group_by: ['grafana_folder', 'alertname']
+    group_wait: 10s
+    group_interval: 1m
+    repeat_interval: 1h
+    routes:
+      - receiver: crimsongate-soak-webhook
+        object_matchers:
+          - ['suite', '=', 'crimsongate-soak']
+        group_wait: 5s
+        group_interval: 30s
+        repeat_interval: 15m
+
+groups:
+  - orgId: 1
+    name: crimsongate-soak-rules
+    folder: CrimsonGate
+    interval: 1m
+    rules:
+      - uid: cg_soak_high_cpu
+        title: CrimsonGate Soak - Peak Host CPU
+        condition: C
+        for: 0s
+        noDataState: NoData
+        execErrState: Error
+        annotations:
+          summary: 'Oracle CG_METRICS.SERVER_METRICS peak CPU exceeded soak threshold'
+          description: 'Periodic backend alerting rule exercising CrimsonGate QueryData and webhook delivery during soak runs.'
+        labels:
+          suite: crimsongate-soak
+          severity: warning
+        data:
+          - refId: A
+            datasourceUid: crimsongate-soak
+            relativeTimeRange:
+              from: 604800
+              to: 0
+            model:
+              refId: A
+              editorMode: code
+              format: time_series
+              rawSql: >-
+                SELECT $__timeGroupAlias(ts, '1h'), host, AVG(cpu) AS avg_cpu
+                FROM CG_METRICS.SERVER_METRICS
+                WHERE $__timeFilter(ts)
+                GROUP BY $__timeGroup(ts, '1h'), host
+                ORDER BY 1, 2
+          - refId: B
+            datasourceUid: __expr__
+            relativeTimeRange:
+              from: 0
+              to: 0
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: max
+              datasource:
+                type: __expr__
+                uid: __expr__
+          - refId: C
+            datasourceUid: __expr__
+            relativeTimeRange:
+              from: 0
+              to: 0
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              datasource:
+                type: __expr__
+                uid: __expr__
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 50
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  type: query

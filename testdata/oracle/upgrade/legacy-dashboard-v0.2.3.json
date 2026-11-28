@@ -1,0 +1,194 @@
+{
+  "uid": "cg-legacy-v023",
+  "title": "CrimsonGate v0.2.3-beta Upgrade Fixture",
+  "tags": ["crimsongate", "upgrade-test", "v0.2.3-beta"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "host",
+        "label": "Server Host",
+        "type": "query",
+        "datasource": {
+          "type": "crimsongate-datasource",
+          "uid": "__DS_UID__"
+        },
+        "definition": "SELECT DISTINCT host AS \"__text\", host AS \"__value\" FROM CG_METRICS.SERVER_METRICS ORDER BY 1",
+        "query": {
+          "refId": "OracleVariableQueryEditor-VariableQuery",
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT DISTINCT host AS \"__text\", host AS \"__value\" FROM CG_METRICS.SERVER_METRICS ORDER BY 1"
+        },
+        "refresh": 1,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "selected": true,
+          "text": "server-1",
+          "value": "server-1"
+        }
+      },
+      {
+        "name": "city_legacy",
+        "label": "Customer City (Legacy String Query)",
+        "type": "query",
+        "datasource": {
+          "type": "crimsongate-datasource",
+          "uid": "__DS_UID__"
+        },
+        "definition": "SELECT DISTINCT city FROM CG_SALES.CUSTOMERS WHERE city IS NOT NULL ORDER BY 1",
+        "query": "SELECT DISTINCT city FROM CG_SALES.CUSTOMERS WHERE city IS NOT NULL ORDER BY 1",
+        "refresh": 1,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Code Mode Time Series ($__timeFilter)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "__DS_UID__"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "__DS_UID__"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT ts AS \"time\", host, cpu FROM CG_METRICS.SERVER_METRICS WHERE $__timeFilter(ts) ORDER BY ts ASC"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Visual Builder Query (v0.2.3-beta SQL Model)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "__DS_UID__"
+      },
+      "targets": [
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "__DS_UID__"
+          },
+          "editorMode": "builder",
+          "dataset": "CG_SALES",
+          "table": "ORDER_SUMMARY",
+          "format": "table",
+          "sql": {
+            "columns": [
+              {
+                "type": "function",
+                "parameters": [{ "type": "functionParameter", "name": "CUSTOMER_ID" }]
+              },
+              {
+                "type": "function",
+                "parameters": [{ "type": "functionParameter", "name": "CUSTOMER_NAME" }]
+              },
+              {
+                "type": "function",
+                "parameters": [{ "type": "functionParameter", "name": "TOTAL_AMOUNT" }]
+              }
+            ],
+            "groupBy": [
+              {
+                "type": "groupBy",
+                "property": { "type": "string" }
+              }
+            ],
+            "whereJsonTree": {
+              "id": "a98ab9b8-0123-4456-b89a-b1897f023001",
+              "type": "group",
+              "properties": { "conjunction": "AND" },
+              "children1": {
+                "a98ab9b8-0123-4456-b89a-b1897f023002": {
+                  "type": "rule",
+                  "properties": {
+                    "field": "ORDER_COUNT",
+                    "operator": "greater",
+                    "value": [0],
+                    "valueSrc": ["value"],
+                    "valueType": ["number"]
+                  }
+                }
+              }
+            },
+            "orderBy": {
+              "type": "property",
+              "property": { "type": "string", "name": "CUSTOMER_ID" }
+            },
+            "orderByDirection": "ASC",
+            "limit": 10
+          },
+          "rawSql": "SELECT \"CUSTOMER_ID\", \"CUSTOMER_NAME\", \"TOTAL_AMOUNT\" FROM \"CG_SALES\".\"ORDER_SUMMARY\" WHERE ORDER_COUNT > 0 ORDER BY \"CUSTOMER_ID\" ASC FETCH FIRST 10 ROWS ONLY"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Legacy Numeric QueryFormat 0 (Timeseries)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "__DS_UID__"
+      },
+      "targets": [
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "__DS_UID__"
+          },
+          "editorMode": "code",
+          "format": 0,
+          "rawSql": "SELECT ts AS \"time\", cpu FROM CG_METRICS.SERVER_METRICS WHERE host = 'server-1' AND $__timeFilter(ts) ORDER BY ts ASC"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Legacy Numeric QueryFormat 1 (Table)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "__DS_UID__"
+      },
+      "targets": [
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "__DS_UID__"
+          },
+          "editorMode": "code",
+          "format": 1,
+          "rawSql": "SELECT department_id, department_name FROM CG_HR.DEPARTMENTS WHERE department_id <= 5 ORDER BY department_id ASC"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,719 @@
+{
+  "uid": "crimsongate-demo",
+  "title": "CrimsonGate Oracle Demo",
+  "description": "Provisioned demo dashboard for CrimsonGate Oracle datasource (CG_METRICS, CG_SALES, CG_HR).",
+  "tags": [
+    "crimsongate",
+    "oracle",
+    "demo"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "DS_ORACLE",
+        "label": "Oracle Datasource",
+        "type": "datasource",
+        "query": "crimsongate-datasource",
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "refresh": 1,
+        "regex": ""
+      },
+      {
+        "name": "host",
+        "label": "Host",
+        "type": "query",
+        "datasource": {
+          "type": "crimsongate-datasource",
+          "uid": "${DS_ORACLE}"
+        },
+        "definition": "SELECT DISTINCT host AS \"__text\", host AS \"__value\" FROM CG_METRICS.SERVER_METRICS WHERE host LIKE $__searchFilter ORDER BY 1",
+        "query": {
+          "refId": "OracleVariableQueryEditor-VariableQuery",
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT DISTINCT host AS \"__text\", host AS \"__value\" FROM CG_METRICS.SERVER_METRICS WHERE host LIKE $__searchFilter ORDER BY 1"
+        },
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "allValue": "",
+        "hide": 0,
+        "includeAll": true,
+        "multi": true,
+        "options": [],
+        "refresh": 1,
+        "sort": 1
+      },
+      {
+        "name": "city",
+        "label": "Customer City",
+        "type": "query",
+        "datasource": {
+          "type": "crimsongate-datasource",
+          "uid": "${DS_ORACLE}"
+        },
+        "definition": "SELECT DISTINCT city || ' City' AS \"__text\", city AS \"__value\" FROM CG_SALES.CUSTOMERS WHERE city IS NOT NULL AND city LIKE $__searchFilter ORDER BY 2",
+        "query": {
+          "refId": "OracleVariableQueryEditor-VariableQuery",
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT DISTINCT city || ' City' AS \"__text\", city AS \"__value\" FROM CG_SALES.CUSTOMERS WHERE city IS NOT NULL AND city LIKE $__searchFilter ORDER BY 2"
+        },
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "allValue": "",
+        "hide": 0,
+        "includeAll": true,
+        "multi": true,
+        "options": [],
+        "refresh": 1,
+        "sort": 1
+      },
+      {
+        "name": "order_status",
+        "label": "Order Status",
+        "type": "query",
+        "datasource": {
+          "type": "crimsongate-datasource",
+          "uid": "${DS_ORACLE}"
+        },
+        "definition": "SELECT DISTINCT status AS \"__text\", status AS \"__value\" FROM CG_SALES.ORDERS WHERE status LIKE UPPER($__searchFilter) ORDER BY 1",
+        "query": {
+          "refId": "OracleVariableQueryEditor-VariableQuery",
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT DISTINCT status AS \"__text\", status AS \"__value\" FROM CG_SALES.ORDERS WHERE status LIKE UPPER($__searchFilter) ORDER BY 1"
+        },
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "allValue": "",
+        "hide": 0,
+        "includeAll": true,
+        "multi": true,
+        "options": [],
+        "refresh": 1,
+        "sort": 1
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Average Host CPU (Selected Window)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT ROUND(AVG(cpu), 2) AS avg_cpu FROM CG_METRICS.SERVER_METRICS WHERE $__timeFilter(ts) AND host IN ($host)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Peak Host Memory",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT MAX(mem) AS peak_mem_bytes FROM CG_METRICS.SERVER_METRICS WHERE $__timeFilter(ts) AND host IN ($host)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Filtered Orders Revenue",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT NVL(SUM(o.amount), 0) AS revenue FROM CG_SALES.ORDERS o JOIN CG_SALES.CUSTOMERS c ON c.customer_id = o.customer_id WHERE $__timeFilter(o.ordered_at) AND c.city IN ($city) AND o.status IN ($order_status)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "HR Workforce & Avg Salary",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT ROUND(AVG(salary), 0) AS avg_salary FROM CG_HR.EMPLOYEES"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Server CPU Utilization by Host ($__timeGroupAlias + $__timeFilter)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT $__timeGroupAlias(ts, $__interval, null), host, ROUND(AVG(cpu), 2) AS cpu_pct FROM CG_METRICS.SERVER_METRICS WHERE $__timeFilter(ts) AND host IN ($host) GROUP BY $__timeGroup(ts, $__interval, null), host ORDER BY 1, 2"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 4,
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Server Memory Footprint by Host",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT $__timeGroupAlias(ts, $__interval, previous), host, AVG(mem) AS mem_bytes FROM CG_METRICS.SERVER_METRICS WHERE $__timeFilter(ts) AND host IN ($host) GROUP BY $__timeGroup(ts, $__interval, previous), host ORDER BY 1, 2"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 4,
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Order Volume & Revenue Over Time (6h Buckets)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT $__timeGroupAlias(o.ordered_at, '6h', 0), o.status, SUM(o.amount) AS order_amount FROM CG_SALES.ORDERS o JOIN CG_SALES.CUSTOMERS c ON c.customer_id = o.customer_id WHERE $__timeFilter(o.ordered_at) AND c.city IN ($city) AND o.status IN ($order_status) GROUP BY $__timeGroup(o.ordered_at, '6h', 0), o.status ORDER BY 1, 2"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 60,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "showPoints": "auto",
+            "pointSize": 4,
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Top Sales Orders & Customer Summary (CG_SALES)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 20
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT o.order_id, c.customer_name, c.city, o.status, o.amount, o.ordered_at, s.order_count AS lifetime_orders, s.total_amount AS lifetime_spend FROM CG_SALES.ORDERS o JOIN CG_SALES.CUSTOMERS c ON c.customer_id = o.customer_id JOIN CG_SALES.ORDER_SUMMARY s ON s.customer_id = c.customer_id WHERE $__timeFilter(o.ordered_at) AND c.city IN ($city) AND o.status IN ($order_status) ORDER BY o.amount DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Employee & Department Directory (CG_HR Unicode / NVARCHAR2)",
+      "datasource": {
+        "type": "crimsongate-datasource",
+        "uid": "${DS_ORACLE}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 20
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "crimsongate-datasource",
+            "uid": "${DS_ORACLE}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT e.employee_id, e.employee_name, d.department_name, e.hired_on, e.salary FROM CG_HR.EMPLOYEES e JOIN CG_HR.DEPARTMENTS d ON d.department_id = e.department_id WHERE e.employee_id <= 25 ORDER BY e.salary DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false
+        }
+      }
+    }
+  ]
+}

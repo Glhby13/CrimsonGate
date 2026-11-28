@@ -259,7 +259,7 @@ describe('formatWhereJsonTree', () => {
   });
 
   describe('boolean values by Oracle version', () => {
-    const boolRule = (v: boolean) => rule('ACTIVE', 'equal', [v], ['boolean']);
+    const boolRule = (v: unknown, op = 'equal') => rule('ACTIVE', op, [v], ['boolean']);
     it.each([
       [true, undefined, 'ACTIVE = TRUE'],
       [false, 23, 'ACTIVE = FALSE'],
@@ -267,8 +267,94 @@ describe('formatWhereJsonTree', () => {
       [true, 21, 'ACTIVE = 1'],
       [false, 19, 'ACTIVE = 0'],
       [true, 11, 'ACTIVE = 1'],
-    ])('value %s on major %s -> %s', (v, major, expected) => {
-      expect(formatWhereJsonTree(boolRule(v as boolean), major as number | undefined)).toBe(expected);
+      ['false', 23, 'ACTIVE = FALSE'],
+      ['FALSE', 19, 'ACTIVE = 0'],
+      ['true', 19, 'ACTIVE = 1'],
+      ['0', 23, 'ACTIVE = FALSE'],
+      ['1', 11, 'ACTIVE = 1'],
+      [0, 23, 'ACTIVE = FALSE'],
+      [1, 23, 'ACTIVE = TRUE'],
+      ["true' OR 1=1 --", 23, "ACTIVE = 'true'' OR 1=1 --'"],
+      ['yes', 19, "ACTIVE = 'yes'"],
+    ])('value %p on major %s -> %s', (v, major, expected) => {
+      expect(formatWhereJsonTree(boolRule(v), major as number | undefined)).toBe(expected);
+    });
+
+    it('supports boolean not_equal and IN lists across Oracle versions', () => {
+      expect(formatWhereJsonTree(boolRule(false, 'not_equal'), 19)).toBe('ACTIVE <> 0');
+      expect(formatWhereJsonTree(boolRule(false, 'not_equal'), 23)).toBe('ACTIVE <> FALSE');
+      expect(formatWhereJsonTree(rule('ACTIVE', 'select_any_in', [[true, 'false', 1]], ['boolean']), 19)).toBe(
+        'ACTIVE IN (1, 0, 1)'
+      );
+      expect(formatWhereJsonTree(rule('ACTIVE', 'select_any_in', [[true, 'false']], ['boolean']), 23)).toBe(
+        'ACTIVE IN (TRUE, FALSE)'
+      );
+    });
+  });
+
+  describe('date and datetime values (NLS-safe ANSI literals)', () => {
+    it.each([
+      ['ISO date string', 'date', '2026-11-28', "CREATED_AT = DATE '2026-11-28'"],
+      ['trimmed ISO date string', 'date', ' 2026-01-05 ', "CREATED_AT = DATE '2026-01-05'"],
+      ['Date object for date', 'date', new Date('2026-11-28T15:30:00Z'), "CREATED_AT = DATE '2026-11-28'"],
+      ['ISO datetime with space', 'datetime', '2026-11-28 14:30:05', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05'"],
+      ['ISO datetime with T and frac', 'datetime', '2026-11-28T14:30:05.123456', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05.123456'"],
+      ['ISO datetime without seconds', 'datetime', '2026-11-28T14:30', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:00'"],
+      ['ISO datetime UTC Z', 'datetime', '2026-11-28T14:30:05Z', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05 +00:00'"],
+      ['ISO datetime with offset', 'datetime', '2026-11-28T14:30:05+07:00', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05 +07:00'"],
+      ['Date object for datetime', 'datetime', new Date('2026-11-28T14:30:05.250Z'), "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05.250 +00:00'"],
+      ['date-only in datetime field', 'datetime', '2026-11-28', "CREATED_AT = DATE '2026-11-28'"],
+      ['valid leap day', 'date', '2024-02-29', "CREATED_AT = DATE '2024-02-29'"],
+      ['non-leap Feb 29 falls back to quoted literal', 'date', '2025-02-29', "CREATED_AT = '2025-02-29'"],
+      ['Feb 30 falls back to quoted literal', 'date', '2026-02-30', "CREATED_AT = '2026-02-30'"],
+      ['Apr 31 falls back to quoted literal', 'date', '2026-04-31', "CREATED_AT = '2026-04-31'"],
+      ['year 0000 falls back to quoted literal', 'date', '0000-01-01', "CREATED_AT = '0000-01-01'"],
+      ['min negative Oracle tz -12:00 valid', 'datetime', '2026-11-28T14:30:05-12:00', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05 -12:00'"],
+      ['tz -12:01 exceeds Oracle bound', 'datetime', '2026-11-28T14:30:05-12:01', "CREATED_AT = '2026-11-28T14:30:05-12:01'"],
+      ['tz -13:00 exceeds Oracle bound', 'datetime', '2026-11-28T14:30:05-13:00', "CREATED_AT = '2026-11-28T14:30:05-13:00'"],
+      ['max positive Oracle tz +14:00 valid', 'datetime', '2026-11-28T14:30:05+14:00', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05 +14:00'"],
+      ['tz +14:01 exceeds Oracle bound', 'datetime', '2026-11-28T14:30:05+14:01', "CREATED_AT = '2026-11-28T14:30:05+14:01'"],
+      ['invalid month falls back to quoted literal', 'date', '2026-13-01', "CREATED_AT = '2026-13-01'"],
+      ['invalid hour falls back to quoted literal', 'datetime', '2026-11-28 25:00:00', "CREATED_AT = '2026-11-28 25:00:00'"],
+      ['SQLi in date falls back to escaped literal', 'date', "2026-01-01' OR 1=1 --", "CREATED_AT = '2026-01-01'' OR 1=1 --'"],
+      ['SQLi in datetime falls back to escaped literal', 'datetime', "2026-01-01 00:00:00' OR 1=1 --", "CREATED_AT = '2026-01-01 00:00:00'' OR 1=1 --'"],
+      ['invalid Date object falls back to quoted literal', 'datetime', new Date('not-a-date'), "CREATED_AT = 'Invalid Date'"],
+      ['Date year > 9999 falls back to quoted literal', 'date', new Date(Date.UTC(10000, 0, 1)), `CREATED_AT = '${new Date(Date.UTC(10000, 0, 1))}'`],
+      [
+        'Date year 0 falls back to quoted literal',
+        'date',
+        (() => {
+          const d = new Date(0);
+          d.setUTCFullYear(0, 0, 1);
+          return d;
+        })(),
+        `CREATED_AT = '${(() => {
+          const d = new Date(0);
+          d.setUTCFullYear(0, 0, 1);
+          return d;
+        })()}'`,
+      ],
+    ])('%s', (_label, valueType, val, expected) => {
+      expect(formatWhereJsonTree(rule('CREATED_AT', 'equal', [val], [valueType]))).toBe(expected);
+    });
+
+    it('formats BETWEEN on date and datetime values', () => {
+      expect(
+        formatWhereJsonTree(
+          rule('CREATED_AT', 'between', ['2026-11-01', '2026-11-28'], ['date', 'date'], ['value', 'value'])
+        )
+      ).toBe("CREATED_AT BETWEEN DATE '2026-11-01' AND DATE '2026-11-28'");
+      expect(
+        formatWhereJsonTree(
+          rule(
+            'CREATED_AT',
+            'between',
+            ['2026-11-01T00:00:00Z', '2026-11-28T23:59:59Z'],
+            ['datetime', 'datetime'],
+            ['value', 'value']
+          )
+        )
+      ).toBe("CREATED_AT BETWEEN TIMESTAMP '2026-11-01 00:00:00 +00:00' AND TIMESTAMP '2026-11-28 23:59:59 +00:00'");
     });
   });
 

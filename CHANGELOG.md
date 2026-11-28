@@ -5,6 +5,19 @@ custom Grafana image is `harbor.../grafana-custom:<grafana>-crimsongate-<MAJOR.M
 
 ## Unreleased
 
+## 0.6.0-beta (2026-11-28)
+
+- Fix: empty long-format `time_series` queries (0 rows with a label column) now return an empty frame ("No data") instead of HTTP 400 from `LongToWideWithLimit`.
+- Macros: support balanced nested parentheses inside `$__timeFilter` / `$__unixEpochFilter` / `$__timeGroup` column expressions (e.g. `TRUNC(created_at)`, `COALESCE(ts1, ts2)`) while keeping comment/semicolon/nested-macro rejection, and handle multibyte UTF-8 delimiters in Oracle `q'...'` quoting cleanly.
+- Connection pool: add a 5-second idle threshold to proactive checkout pings so fresh checkouts after recent server round-trips skip redundant round-trips while idle connections are still probed before dispatch.
+- Query builder: normalize string/numeric boolean values (`'false'`/`'0'` no longer truthy) across Oracle <23 (`1`/`0`) and 23ai+ (`TRUE`/`FALSE`), and emit NLS-independent ANSI `DATE '...'` / `TIMESTAMP '...'` literals for validated date/datetime filter values (with strict calendar and Oracle `-12:00..+14:00` timezone bounds, falling back to escaped string literals on invalid input).
+- Release-readiness verification & harnesses:
+  - Unified Alerting E2E verifier (`testdata/oracle/alerting/verify-alerting.sh`): Firing -> Resolve, NoData, and Error states + webhook delivery verified on Grafana 10.4.7 and 13.3.2.
+  - In-place upgrade verifier (`testdata/oracle/upgrade/verify-upgrade.sh`): verified upgrading from `v0.2.3-beta` to `dist/` without re-saving datasource or dashboard.
+  - Provisioned demo dashboard (`testdata/oracle/dashboards/crimsongate-demo.json`): time series, table, stat panels, and SQL template variables (`__text`/`__value`, `$__searchFilter`).
+  - 72-hour soak test harness (`testdata/oracle/soak/`): Compose overlay, 24-panel 10s-refresh dashboard, alerting rule, and telemetry sampler (`sample-soak.sh`); short smoke run verified.
+  - Install-from-README verifier (`testdata/oracle/install-check/verify-install-readme.sh`): Grafana CLI, manual unzip, Docker bind-mount, and offline bundled image verified on Grafana 10.4.7 and 13.3.2; README compatibility and offline instructions updated.
+
 ## 0.5.0-beta (2026-11-28)
 
 - Connection resilience: broken or stale pooled connections (DB restart, reset, `ORA-03113/03114/03135`) are discarded and replaced without restarting Grafana; a paused or black-holed peer no longer hangs a query past its timeout; `ConnMaxIdleTime` is capped at 5 minutes.

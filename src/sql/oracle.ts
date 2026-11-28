@@ -180,12 +180,135 @@ interface WhereNode {
   children1?: Record<string, WhereNode> | WhereNode[];
 }
 
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})?$/i;
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || year < 1 || year > 9999) {
+    return false;
+  }
+  if (month < 1 || month > 12 || day < 1) {
+    return false;
+  }
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const maxDays = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return day <= maxDays;
+}
+
+function isValidTimeParts(hour: number, minute: number, second: number): boolean {
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 && second >= 0 && second <= 59;
+}
+
+function isValidOracleTzOffset(sign: string, hours: number, minutes: number): boolean {
+  if (minutes < 0 || minutes > 59 || hours < 0) {
+    return false;
+  }
+  // Oracle TIMESTAMP WITH TIME ZONE offset bounds: -12:00 through +14:00.
+  if (sign === '-') {
+    return hours < 12 || (hours === 12 && minutes === 0);
+  }
+  return hours < 14 || (hours === 14 && minutes === 0);
+}
+
+/**
+ * Format an NLS-independent Oracle ANSI DATE / TIMESTAMP literal for builder date/datetime values.
+ * Returns undefined when the input is not a strict ISO date/datetime so callers fall back to a
+ * safely escaped string literal (never raw SQL).
+ */
+export function toOracleDateTimeLiteral(val: unknown, kind: 'date' | 'datetime'): string | undefined {
+  let text: string;
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) {
+      return undefined;
+    }
+    const y = val.getUTCFullYear();
+    if (y < 1 || y > 9999) {
+      return undefined;
+    }
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const pad4 = (n: number) => String(n).padStart(4, '0');
+    const datePart = `${pad4(y)}-${pad2(val.getUTCMonth() + 1)}-${pad2(val.getUTCDate())}`;
+    if (kind === 'date') {
+      text = datePart;
+    } else {
+      const ms = val.getUTCMilliseconds();
+      const frac = ms === 0 ? '' : `.${String(ms).padStart(3, '0')}`;
+      text = `${datePart}T${pad2(val.getUTCHours())}:${pad2(val.getUTCMinutes())}:${pad2(val.getUTCSeconds())}${frac}Z`;
+    }
+  } else if (typeof val === 'string') {
+    text = val.trim();
+  } else {
+    return undefined;
+  }
+
+  const dateMatch = ISO_DATE_RE.exec(text);
+  if (dateMatch) {
+    const [, y, mo, d] = dateMatch;
+    if (!isValidCalendarDate(Number(y), Number(mo), Number(d))) {
+      return undefined;
+    }
+    return `DATE '${y}-${mo}-${d}'`;
+  }
+
+  if (kind === 'date') {
+    return undefined;
+  }
+
+  const dtMatch = ISO_DATETIME_RE.exec(text);
+  if (!dtMatch) {
+    return undefined;
+  }
+  const [, y, mo, d, hh, mm, ss = '00', frac, tz] = dtMatch;
+  if (
+    !isValidCalendarDate(Number(y), Number(mo), Number(d)) ||
+    !isValidTimeParts(Number(hh), Number(mm), Number(ss))
+  ) {
+    return undefined;
+  }
+  let tzSuffix = '';
+  if (tz) {
+    if (tz.toUpperCase() === 'Z') {
+      tzSuffix = ' +00:00';
+    } else {
+      const sign = tz[0];
+      const tzH = Number(tz.slice(1, 3));
+      const tzM = Number(tz.slice(4, 6));
+      if (!isValidOracleTzOffset(sign, tzH, tzM)) {
+        return undefined;
+      }
+      tzSuffix = ` ${tz}`;
+    }
+  }
+  const fracSuffix = frac ? `.${frac}` : '';
+  return `TIMESTAMP '${y}-${mo}-${d} ${hh}:${mm}:${ss}${fracSuffix}${tzSuffix}'`;
+}
+
 /** Pre-23ai Oracle has no SQL BOOLEAN literals: emit 1/0 there; TRUE/FALSE when 23+ or version unknown. */
 function booleanLiteral(val: unknown, majorVersion?: number): string {
-  if (majorVersion !== undefined && majorVersion < 23) {
-    return val ? '1' : '0';
+  let normalized: boolean | undefined;
+  if (typeof val === 'boolean') {
+    normalized = val;
+  } else if (typeof val === 'number') {
+    if (val === 1) {
+      normalized = true;
+    } else if (val === 0) {
+      normalized = false;
+    }
+  } else if (typeof val === 'string') {
+    const s = val.trim().toLowerCase();
+    if (s === 'true' || s === '1') {
+      normalized = true;
+    } else if (s === 'false' || s === '0') {
+      normalized = false;
+    }
   }
-  return val ? 'TRUE' : 'FALSE';
+  if (normalized === undefined) {
+    return quoteLiteral(String(val));
+  }
+  if (majorVersion !== undefined && majorVersion < 23) {
+    return normalized ? '1' : '0';
+  }
+  return normalized ? 'TRUE' : 'FALSE';
 }
 
 function formatWhereValue(
@@ -207,6 +330,10 @@ function formatWhereValue(
   }
   if (valueType === 'boolean') {
     return booleanLiteral(val, majorVersion);
+  }
+  if (valueType === 'date' || valueType === 'datetime') {
+    const literal = toOracleDateTimeLiteral(val, valueType);
+    return literal !== undefined ? literal : quoteLiteral(String(val));
   }
   return quoteLiteral(String(val));
 }
