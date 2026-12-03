@@ -16,6 +16,8 @@ func TestValidateReadOnlySQL(t *testing.T) {
 		"SELECT /*+ FIRST_ROWS(10) */ 'DELETE; DROP TABLE x' AS txt FROM dual",
 		"SELECT q'[; DELETE FROM foo]' AS txt FROM dual",
 		"(SELECT 1 FROM dual) UNION ALL (SELECT 2 FROM dual)",
+		"SELECT 'FOR UPDATE' AS txt FROM dual",
+		"SELECT /* FOR UPDATE */ 1 FROM dual",
 	}
 	for _, q := range allowed {
 		if err := validateReadOnlySQL(q); err != nil {
@@ -40,6 +42,8 @@ func TestValidateReadOnlySQL(t *testing.T) {
 		{"DECLARE x NUMBER; BEGIN NULL; END;", "DECLARE"},
 		{"-- sneak\n/* comment */ DELETE FROM t", "DELETE"},
 		{"SELECT 1 FROM dual; DELETE FROM t", "multiple SQL statements"},
+		{"SELECT * FROM users FOR UPDATE", "FOR UPDATE"},
+		{"SELECT 1 FROM dual FOR /* comment */ UPDATE NOWAIT", "FOR UPDATE"},
 	}
 	for _, tc := range rejected {
 		err := validateReadOnlySQL(tc.sql)

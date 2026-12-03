@@ -14,6 +14,10 @@ func TestIsFloat64Exact(t *testing.T) {
 	exact := []string{
 		"0", "-42", "123.45", "9007199254740991", "-9007199254740991",
 		"123.4500", "0.5", "3.141592653589793",
+		"0.3333333333333333333333333333333333333333",
+		"66.66666666666666666666666666666666666667",
+		"4.6666666666666666666666666666666666666667",
+		"123456789012345.6789",
 	}
 	for _, s := range exact {
 		if !isFloat64Exact(s) {
@@ -27,12 +31,27 @@ func TestIsFloat64Exact(t *testing.T) {
 		"9223372036854775807",
 		"12345678901234567890",
 		"12345678901234567890123456789012345678",
-		"123456789012345.6789",
 	}
 	for _, s := range inexact {
 		if isFloat64Exact(s) {
 			t.Errorf("expected isFloat64Exact(%q) = false", s)
 		}
+	}
+}
+
+func TestRepeatingDecimalsStayNumeric(t *testing.T) {
+	f := data.NewField("RATIO", nil, []*float64{})
+	var err error
+	f, _, err = appendColumnValueWithOptions(f, "50", false, false, nil)
+	if err != nil {
+		t.Fatalf("row 0 failed: %v", err)
+	}
+	f, _, err = appendColumnValueWithOptions(f, "66.66666666666666666666666666666666666667", false, false, nil)
+	if err != nil {
+		t.Fatalf("row 1 failed: %v", err)
+	}
+	if f.Type() != data.FieldTypeNullableFloat64 {
+		t.Fatalf("expected repeating decimal column to stay NullableFloat64, got %s", f.Type())
 	}
 }
 

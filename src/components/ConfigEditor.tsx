@@ -460,7 +460,7 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
           </Field>
           <Field
             label="Naive DATE/TIMESTAMP time zone"
-            description="Interpret timezone-naive DATE and TIMESTAMP columns in this zone (e.g. Asia/Jakarta or +07:00). Empty keeps UTC."
+            description="Interpret timezone-naive DATE and TIMESTAMP result columns in this zone (e.g. Asia/Jakarta or +07:00). Does not shift $__timeFilter predicates. Empty keeps UTC."
           >
             <Input
               id="crimsongate-naive-tz"

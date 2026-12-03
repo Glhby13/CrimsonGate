@@ -43,61 +43,24 @@ func reinterpretNaiveTime(t time.Time, loc *time.Location) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), loc)
 }
 
-func normalizeDecimalString(s string) string {
-	s = strings.TrimSpace(s)
-	neg := false
-	if strings.HasPrefix(s, "-") {
-		neg = true
-		s = s[1:]
-	} else if strings.HasPrefix(s, "+") {
-		s = s[1:]
-	}
-	intPart, fracPart, hasDot := strings.Cut(s, ".")
-	intPart = strings.TrimLeft(intPart, "0")
-	if intPart == "" {
-		intPart = "0"
-	}
-	if hasDot {
-		fracPart = strings.TrimRight(fracPart, "0")
-	}
-	if intPart == "0" && fracPart == "" {
-		return "0"
-	}
-	var b strings.Builder
-	if neg {
-		b.WriteByte('-')
-	}
-	b.WriteString(intPart)
-	if fracPart != "" {
-		b.WriteByte('.')
-		b.WriteString(fracPart)
-	}
-	return b.String()
-}
-
-// isFloat64Exact reports whether a decimal numeric string can be stored as a
-// float64 (and transmitted via JSON to JS) without losing any significant digit.
+// isFloat64Exact reports whether a numeric string can be stored as a float64
+// without losing integer identity. Decimals and floating-point ratios (such as
+// 1/3, 100*2/3, or AVG results) always stay float64 so numeric panels and time
+// series keep working; only integers outside ±(2^53 - 1) are promoted to exact
+// strings so large IDs and account numbers never lose digits.
 func isFloat64Exact(raw string) bool {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return true
 	}
-	if !strings.ContainsAny(raw, ".eE") {
-		n, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil {
-			return false
-		}
-		return n >= -maxSafeFloat64Int && n <= maxSafeFloat64Int
-	}
-	if strings.ContainsAny(raw, "eE") {
+	if strings.ContainsAny(raw, ".eE") {
 		return true
 	}
-	f, err := strconv.ParseFloat(raw, 64)
+	n, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
 		return false
 	}
-	rt := strconv.FormatFloat(f, 'f', -1, 64)
-	return normalizeDecimalString(raw) == normalizeDecimalString(rt)
+	return n >= -maxSafeFloat64Int && n <= maxSafeFloat64Int
 }
 
 func promoteNumericFieldToString(f *data.Field) *data.Field {

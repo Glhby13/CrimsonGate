@@ -4,6 +4,12 @@ Versions follow Semantic Versioning (`MAJOR.MINOR.PATCH`; pre-releases use `-bet
 
 ## Unreleased
 
+## 1.1.1 (2026-12-03)
+
+- **Fix repeating decimals & ratios staying numeric:** only integers outside IEEE-754 `float64` safe range (`|n| > 2^53 - 1`) are promoted to exact strings. Fractional decimals and repeating ratios (such as `1/3`, `100*2/3`, or unrounded `AVG(...)`) always remain `float64` so ratio panels and `time_series` queries work reliably.
+- **Read-only SQL guard hardening:** also reject `SELECT ... FOR UPDATE` row-locking clauses outside comments and string literals.
+- **UI clarity:** document in the `naiveTimeZone` field description that it applies to timezone-naive result columns and does not shift `$__timeFilter` predicates.
+
 ## 1.1.0 (2026-12-03)
 
 - **Big-number precision preservation:** numeric columns containing values outside IEEE-754 `float64` / JavaScript safe integer precision (`|n| > 2^53 - 1` or high-precision decimals) are automatically promoted to exact decimal strings instead of silently losing digits, while standard metrics stay native `float64`/`int64`.

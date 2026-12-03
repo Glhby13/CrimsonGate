@@ -71,12 +71,21 @@ func TestOracleIntegrationCompatAndSafety(t *testing.T) {
 				}
 			}
 
-			// 2. Read-only SQL guard rejects DML/PLSQL before hitting Oracle.
-			for _, badSQL := range []string{"DELETE FROM cg_nonexistent_xyz", "BEGIN NULL; END;"} {
+			// 2. Read-only SQL guard rejects DML/PLSQL/FOR UPDATE before hitting Oracle.
+			for _, badSQL := range []string{"DELETE FROM cg_nonexistent_xyz", "BEGIN NULL; END;", "SELECT 1 FROM dual FOR UPDATE"} {
 				r := runQueryJSON(ctx, dsTyped, "R", badSQL, "table")
 				if r.Error == nil || !strings.Contains(r.Error.Error(), "read-only mode") {
 					t.Errorf("expected read-only guard rejection for %q, got %v", badSQL, r.Error)
 				}
+			}
+
+			// 2b. Repeating decimals & unrounded ratios stay numeric in table and time_series.
+			rDec := runQueryJSON(ctx, dsTyped, "D", `SELECT TO_DATE('2026-12-01 08:00:00','YYYY-MM-DD HH24:MI:SS') + LEVEL/24 AS "time", 100 * LEVEL / 3 AS "RATIO" FROM dual CONNECT BY LEVEL <= 3`, "time_series")
+			if rDec.Error != nil {
+				t.Fatalf("time_series with repeating decimal failed: %v", rDec.Error)
+			}
+			if len(rDec.Frames) == 0 || rDec.Frames[0].Fields[1].Type() != data.FieldTypeNullableFloat64 {
+				t.Errorf("expected repeating decimal time_series field to stay float64")
 			}
 
 			// 3. Naive DATE timezone reinterpretation (+07:00) without shifting TSTZ.

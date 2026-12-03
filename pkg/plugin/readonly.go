@@ -17,8 +17,25 @@ func validateReadOnlySQL(sql string) error {
 	}
 
 	firstToken := ""
+	prevToken := ""
 	inWord := false
 	wordStart := 0
+
+	finishWord := func(end int) error {
+		if !inWord {
+			return nil
+		}
+		tok := strings.ToUpper(trimmed[wordStart:end])
+		inWord = false
+		if firstToken == "" {
+			firstToken = tok
+		}
+		if prevToken == "FOR" && tok == "UPDATE" {
+			return fmt.Errorf("read-only mode rejects FOR UPDATE locking clauses")
+		}
+		prevToken = tok
+		return nil
+	}
 
 	for i := 0; i < len(trimmed); {
 		c := trimmed[i]
@@ -50,14 +67,14 @@ func validateReadOnlySQL(sql string) error {
 				return fmt.Errorf("unterminated Oracle quoted string")
 			}
 			i = bodyStart + j + len(closer)
+			prevToken = ""
 			continue
 		}
 
 		// Standard single- or double-quoted literal/identifier.
 		if c == '\'' || c == '"' {
-			if inWord && firstToken == "" {
-				firstToken = strings.ToUpper(trimmed[wordStart:i])
-				inWord = false
+			if err := finishWord(i); err != nil {
+				return err
 			}
 			q := c
 			i++
@@ -77,14 +94,14 @@ func validateReadOnlySQL(sql string) error {
 			if !closed {
 				return fmt.Errorf("unterminated SQL quote")
 			}
+			prevToken = ""
 			continue
 		}
 
 		// Line comment.
 		if strings.HasPrefix(trimmed[i:], "--") {
-			if inWord && firstToken == "" {
-				firstToken = strings.ToUpper(trimmed[wordStart:i])
-				inWord = false
+			if err := finishWord(i); err != nil {
+				return err
 			}
 			j := strings.IndexByte(trimmed[i:], '\n')
 			if j < 0 {
@@ -96,9 +113,8 @@ func validateReadOnlySQL(sql string) error {
 
 		// Block comment (including Oracle optimizer hints /*+ ... */).
 		if strings.HasPrefix(trimmed[i:], "/*") {
-			if inWord && firstToken == "" {
-				firstToken = strings.ToUpper(trimmed[wordStart:i])
-				inWord = false
+			if err := finishWord(i); err != nil {
+				return err
 			}
 			j := strings.Index(trimmed[i+2:], "*/")
 			if j < 0 {
@@ -110,9 +126,8 @@ func validateReadOnlySQL(sql string) error {
 
 		// Reject embedded semicolons (multi-statement batches).
 		if c == ';' {
-			if inWord && firstToken == "" {
-				firstToken = strings.ToUpper(trimmed[wordStart:i])
-				inWord = false
+			if err := finishWord(i); err != nil {
+				return err
 			}
 			if firstToken != "" && firstToken != "SELECT" && firstToken != "WITH" && firstToken != "(" {
 				return fmt.Errorf("read-only mode allows only SELECT or WITH queries (got %s)", firstToken)
@@ -124,27 +139,27 @@ func validateReadOnlySQL(sql string) error {
 			break
 		}
 
-		if firstToken == "" {
-			if c == '(' && !inWord {
-				firstToken = "("
-				i++
-				continue
+		isIdent := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+		if isIdent {
+			if !inWord {
+				wordStart = i
+				inWord = true
 			}
-			isIdent := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
-			if isIdent {
-				if !inWord {
-					wordStart = i
-					inWord = true
-				}
-			} else if inWord {
-				firstToken = strings.ToUpper(trimmed[wordStart:i])
-				inWord = false
+		} else {
+			if err := finishWord(i); err != nil {
+				return err
+			}
+			if firstToken == "" && c == '(' {
+				firstToken = "("
+			}
+			if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+				prevToken = ""
 			}
 		}
 		i++
 	}
-	if inWord && firstToken == "" {
-		firstToken = strings.ToUpper(trimmed[wordStart:])
+	if err := finishWord(len(trimmed)); err != nil {
+		return err
 	}
 
 	switch firstToken {
