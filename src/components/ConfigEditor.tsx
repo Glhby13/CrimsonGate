@@ -1,10 +1,29 @@
 import React, { FormEvent, useEffect, useMemo, useState } from 'react';
 import { DataSourcePluginOptionsEditorProps, SelectableValue } from '@grafana/data';
 import { ConfigSection, ConfigSubSection, DataSourceDescription } from '@grafana/plugin-ui';
-import { Alert, Divider, Field, Input, RadioButtonGroup, SecretInput, SecretTextArea, TextArea } from '@grafana/ui';
+import {
+  Alert,
+  Divider,
+  Field,
+  Input,
+  RadioButtonGroup,
+  SecretInput,
+  SecretTextArea,
+  Switch,
+  TextArea,
+} from '@grafana/ui';
 
 import { applyConfigDefaults, parseIntInput, validateConfig } from '../config';
-import { ConnectionType, DEFAULT_OPTIONS, OracleOptions, OracleSecureJsonData, SecureKey, TLSMode } from '../types';
+import {
+  ConnectionType,
+  DEFAULT_OPTIONS,
+  FrameNameMode,
+  OracleOptions,
+  OracleSecureJsonData,
+  OutputMode,
+  SecureKey,
+  TLSMode,
+} from '../types';
 
 export type Props = DataSourcePluginOptionsEditorProps<OracleOptions, OracleSecureJsonData>;
 
@@ -28,6 +47,16 @@ const TLS_MODES: Array<SelectableValue<TLSMode>> = [
     value: 'tcps-skip-verify',
     description: 'TLS without verifying the server certificate — not for production',
   },
+];
+
+const OUTPUT_MODES: Array<SelectableValue<OutputMode>> = [
+  { label: 'Typed (default)', value: 'typed', description: 'Native Grafana types and real nulls' },
+  { label: 'String (compatibility)', value: 'string', description: 'All values as strings and (null) for nulls' },
+];
+
+const FRAME_NAME_MODES: Array<SelectableValue<FrameNameMode>> = [
+  { label: 'Query RefID (default)', value: 'refId', description: 'Name each frame after its query RefID' },
+  { label: 'Static "response"', value: 'response', description: 'Use a fixed frame name for legacy join transforms' },
 ];
 
 export function ConfigEditor({ options, onOptionsChange }: Props) {
@@ -427,6 +456,65 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
               value={jsonData.sessionTimeZone ?? ''}
               placeholder="UTC"
               onChange={onText('sessionTimeZone')}
+            />
+          </Field>
+          <Field
+            label="Naive DATE/TIMESTAMP time zone"
+            description="Interpret timezone-naive DATE and TIMESTAMP columns in this zone (e.g. Asia/Jakarta or +07:00). Empty keeps UTC."
+          >
+            <Input
+              id="crimsongate-naive-tz"
+              aria-label="Naive DATE/TIMESTAMP time zone"
+              width={WIDTH / 2}
+              value={jsonData.naiveTimeZone ?? ''}
+              placeholder="UTC"
+              onChange={onText('naiveTimeZone')}
+            />
+          </Field>
+        </ConfigSubSection>
+        <ConfigSubSection title="Safety & compatibility">
+          <Field
+            label="Read-only SQL guard"
+            description="Reject non-SELECT/WITH statements and multi-statement queries before sending them to Oracle."
+          >
+            <Switch
+              id="crimsongate-read-only"
+              aria-label="Read-only SQL guard"
+              value={jsonData.readOnly ?? DEFAULT_OPTIONS.readOnly}
+              onChange={(e) => setJson('readOnly', e.currentTarget.checked)}
+            />
+          </Field>
+          <Field
+            label="Output mode"
+            description="Typed mode returns native numbers/timestamps/nulls. String mode formats every column as text for legacy dashboards."
+          >
+            <RadioButtonGroup
+              aria-label="Output mode"
+              options={OUTPUT_MODES}
+              value={jsonData.outputMode ?? DEFAULT_OPTIONS.outputMode}
+              onChange={(v) => setJson('outputMode', v)}
+            />
+          </Field>
+          <Field
+            label="Frame name"
+            description="Controls the DataFrame name used by joinByField and downstream transforms."
+          >
+            <RadioButtonGroup
+              aria-label="Frame name"
+              options={FRAME_NAME_MODES}
+              value={jsonData.frameNameMode ?? DEFAULT_OPTIONS.frameNameMode}
+              onChange={(v) => setJson('frameNameMode', v)}
+            />
+          </Field>
+          <Field
+            label="Expand bare $__from / $__to"
+            description="Expand bare $__from and $__to tokens into Oracle TIMESTAMP expressions for legacy queries."
+          >
+            <Switch
+              id="crimsongate-compat-time-macro"
+              aria-label="Expand bare $__from / $__to"
+              value={jsonData.compatTimeRangeMacro ?? DEFAULT_OPTIONS.compatTimeRangeMacro}
+              onChange={(e) => setJson('compatTimeRangeMacro', e.currentTarget.checked)}
             />
           </Field>
         </ConfigSubSection>

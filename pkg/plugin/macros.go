@@ -125,7 +125,15 @@ func validateMacroColumn(s string) error {
 func timestamp(t time.Time) string {
 	return "TO_TIMESTAMP_TZ('" + t.UTC().Format("2006-01-02 15:04:05.000000000") + " +00:00', 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')"
 }
+type macroOptions struct {
+	CompatTimeRangeMacro bool
+}
+
 func expandMacros(sql string, q backend.DataQuery, groupIntervals ...*time.Duration) (string, *data.FillMissing, error) {
+	return expandMacrosWithOptions(sql, q, macroOptions{}, groupIntervals...)
+}
+
+func expandMacrosWithOptions(sql string, q backend.DataQuery, opts macroOptions, groupIntervals ...*time.Duration) (string, *data.FillMissing, error) {
 	var out strings.Builder
 	var fill *data.FillMissing
 	for i := 0; i < len(sql); {
@@ -231,6 +239,15 @@ func expandMacros(sql string, q backend.DataQuery, groupIntervals ...*time.Durat
 			} else {
 				out.WriteString(strconv.FormatFloat(v.Seconds(), 'f', -1, 64) + "s")
 			}
+			continue
+		}
+		if opts.CompatTimeRangeMacro && (name == "from" || name == "to") && (i >= len(sql) || sql[i] != '(') {
+			t := q.TimeRange.From
+			if name == "to" {
+				t = q.TimeRange.To
+			}
+			ms := strconv.FormatInt(t.UnixMilli(), 10)
+			out.WriteString("TO_TIMESTAMP('1970-01-01 00:00:00', 'YYYY-MM-DD HH24:MI:SS') + NUMTODSINTERVAL(" + ms + " / 1000, 'SECOND')")
 			continue
 		}
 		if i >= len(sql) || sql[i] != '(' {

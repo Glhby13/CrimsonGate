@@ -4,6 +4,17 @@ Versions follow Semantic Versioning (`MAJOR.MINOR.PATCH`; pre-releases use `-bet
 
 ## Unreleased
 
+## 1.1.0 (2026-12-03)
+
+- **Big-number precision preservation:** numeric columns containing values outside IEEE-754 `float64` / JavaScript safe integer precision (`|n| > 2^53 - 1` or high-precision decimals) are automatically promoted to exact decimal strings instead of silently losing digits, while standard metrics stay native `float64`/`int64`.
+- **Read-only SQL guard (enabled by default):** rejects non-`SELECT`/`WITH` statements (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, DDL, PL/SQL blocks) and multi-statement batches at the plugin layer before sending queries to Oracle (`readOnly` setting, default `true`).
+- **Naive `DATE`/`TIMESTAMP` time zone interpretation:** new `naiveTimeZone` datasource setting (IANA name or fixed offset such as `Asia/Jakarta` / `+07:00`) reinterprets timezone-naive Oracle `DATE` and `TIMESTAMP` values without altering `TIMESTAMP WITH TIME ZONE` columns.
+- **Migration & compatibility options (opt-in per datasource):**
+  - `outputMode`: `"typed"` (default) or `"string"` (formats all columns as text and `NULL` as `"(null)"`).
+  - `frameNameMode`: `"refId"` (default) or `"response"` (fixed DataFrame name for downstream `joinByField` transforms).
+  - `compatTimeRangeMacro`: expands bare `$__from` / `$__to` tokens into Oracle `TIMESTAMP` expressions when enabled.
+  - Fallback query payload support (`o_sql` / `o_parsed`) when `rawSql` is empty in both backend execution and the query editor.
+
 ## 1.0.0 (2026-11-29)
 
 First stable release of CrimsonGate (`crimsongate-datasource`), Oracle Database data source plugin for Grafana **10.4.7 – 13.3.2** and Oracle Database **11gR2 – 26ai**.

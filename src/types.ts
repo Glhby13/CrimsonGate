@@ -3,6 +3,8 @@ import { SQLQuery } from '@grafana/plugin-ui';
 
 export type ConnectionType = 'serviceName' | 'sid' | 'tns';
 export type TLSMode = 'disable' | 'tcps' | 'tcps-skip-verify';
+export type OutputMode = 'typed' | 'string';
+export type FrameNameMode = 'refId' | 'response';
 
 /** Non-sensitive settings stored in jsonData. Names are shared with pkg/models/settings.go. */
 export interface OracleOptions extends DataSourceJsonData {
@@ -21,6 +23,11 @@ export interface OracleOptions extends DataSourceJsonData {
   queryTimeoutSeconds?: number;
   maxRows?: number;
   sessionTimeZone?: string;
+  naiveTimeZone?: string;
+  readOnly?: boolean;
+  outputMode?: OutputMode;
+  frameNameMode?: FrameNameMode;
+  compatTimeRangeMacro?: boolean;
 }
 
 /** Sensitive settings, write-only from the frontend. */
@@ -41,7 +48,11 @@ export type OracleFormat = 'table' | 'time_series';
  * Query as stored in dashboards and sent to the backend.
  * plugin-ui's SQLQuery uses a numeric QueryFormat; we store the backend's string form.
  */
-export type OracleQuery = Omit<SQLQuery, 'format'> & { format?: OracleFormat };
+export type OracleQuery = Omit<SQLQuery, 'format'> & {
+  format?: OracleFormat;
+  o_sql?: string;
+  o_parsed?: string;
+};
 
 export interface ColumnInfo {
   name: string;
@@ -59,6 +70,10 @@ export const DEFAULT_OPTIONS: Required<
     | 'connMaxLifetimeSeconds'
     | 'queryTimeoutSeconds'
     | 'maxRows'
+    | 'readOnly'
+    | 'outputMode'
+    | 'frameNameMode'
+    | 'compatTimeRangeMacro'
   >
 > = {
   port: 1521,
@@ -69,4 +84,8 @@ export const DEFAULT_OPTIONS: Required<
   connMaxLifetimeSeconds: 14400,
   queryTimeoutSeconds: 60,
   maxRows: 100000,
+  readOnly: true,
+  outputMode: 'typed',
+  frameNameMode: 'refId',
+  compatTimeRangeMacro: false,
 };

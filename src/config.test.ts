@@ -12,6 +12,10 @@ describe('applyConfigDefaults', () => {
       connMaxLifetimeSeconds: 14400,
       queryTimeoutSeconds: 60,
       maxRows: 100000,
+      readOnly: true,
+      outputMode: 'typed',
+      frameNameMode: 'refId',
+      compatTimeRangeMacro: false,
     });
     expect(applyConfigDefaults(undefined)).toEqual(DEFAULT_OPTIONS);
   });

@@ -29,10 +29,15 @@ var (
 type Datasource struct {
 	db       *sql.DB
 	settings *models.PluginSettings
+	naiveLoc *time.Location
 }
 
 func NewDatasource(_ context.Context, source backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
 	s, err := models.LoadPluginSettings(source)
+	if err != nil {
+		return nil, err
+	}
+	naiveLoc, err := models.ParseTimeZone(s.NaiveTimeZone)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +47,7 @@ func NewDatasource(_ context.Context, source backend.DataSourceInstanceSettings)
 	}
 	db := sql.OpenDB(c)
 	configurePool(db, s)
-	return &Datasource{db: db, settings: s}, nil
+	return &Datasource{db: db, settings: s, naiveLoc: naiveLoc}, nil
 }
 
 func configurePool(db *sql.DB, s *models.PluginSettings) {
@@ -108,9 +113,21 @@ func (f *queryFormat) UnmarshalJSON(b []byte) error {
 }
 
 type queryModel struct {
-	RawSQL string      `json:"rawSql"`
-	Format queryFormat `json:"format"`
-	Hide   bool        `json:"hide"`
+	RawSQL       string      `json:"rawSql"`
+	LegacySQL    string      `json:"o_sql"`
+	LegacyParsed string      `json:"o_parsed"`
+	Format       queryFormat `json:"format"`
+	Hide         bool        `json:"hide"`
+}
+
+func (m queryModel) effectiveSQL() string {
+	if strings.TrimSpace(m.RawSQL) != "" {
+		return m.RawSQL
+	}
+	if strings.TrimSpace(m.LegacySQL) != "" {
+		return m.LegacySQL
+	}
+	return m.LegacyParsed
 }
 
 func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
@@ -128,16 +145,22 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 	if err := json.Unmarshal(q.JSON, &m); err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, "invalid query JSON")
 	}
-	if m.Hide || strings.TrimSpace(m.RawSQL) == "" {
+	rawSQL := m.effectiveSQL()
+	if m.Hide || strings.TrimSpace(rawSQL) == "" {
 		return backend.DataResponse{}
 	}
 	if m.Format != "" && m.Format != queryFormatTable && m.Format != queryFormatTimeSeries {
 		return backend.ErrDataResponse(backend.StatusBadRequest, "format must be table or time_series")
 	}
 	var fillStep time.Duration
-	query, fill, err := expandMacros(m.RawSQL, q, &fillStep)
+	query, fill, err := expandMacrosWithOptions(rawSQL, q, macroOptions{CompatTimeRangeMacro: d.settings.CompatTimeRangeMacro}, &fillStep)
 	if err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+	}
+	if d.settings.IsReadOnly() {
+		if err := validateReadOnlySQL(query); err != nil {
+			return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(d.settings.QueryTimeoutSeconds)*time.Second)
 	defer cancel()
@@ -146,7 +169,11 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 		return backend.ErrDataResponse(backend.StatusBadRequest, safeError(err))
 	}
 	defer func() { _ = rows.Close() }()
-	frame, err := readFrame(rows, q.RefID, d.settings.MaxRows)
+	frame, err := readFrameWithOptions(rows, q.RefID, d.settings.MaxRows, frameOptions{
+		OutputMode:    d.settings.OutputMode,
+		FrameNameMode: d.settings.FrameNameMode,
+		NaiveLoc:      d.naiveLoc,
+	})
 	if err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, safeError(err))
 	}

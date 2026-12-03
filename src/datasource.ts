@@ -236,7 +236,12 @@ export class CrimsonGateDataSource extends SqlDatasource {
   }
 
   applyTemplateVariables(target: SQLQuery, scopedVars: ScopedVars): SQLQuery {
-    const q = super.applyTemplateVariables(target, scopedVars);
+    const legacy = target as unknown as OracleQuery;
+    const normalized: SQLQuery =
+      !target.rawSql?.trim() && (legacy.o_sql?.trim() || legacy.o_parsed?.trim())
+        ? { ...target, rawSql: legacy.o_sql?.trim() ? legacy.o_sql : legacy.o_parsed }
+        : target;
+    const q = super.applyTemplateVariables(normalized, scopedVars);
     return { ...q, format: toWireFormat(target.format) } as unknown as SQLQuery;
   }
 

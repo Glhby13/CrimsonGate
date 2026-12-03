@@ -35,9 +35,13 @@ Because its Go backend uses a pure-Go Oracle wire-protocol driver, you do **not*
   - Optional **TCPS (TLS)** with custom CA, client certificate/key, or Oracle wallet.
   - Configurable connection pool, query timeout, max rows, and session time zone.
 - **Operational Safety & Resilience**
+  - Built-in **read-only SQL guard** (enabled by default) rejects non-`SELECT`/`WITH` statements and multi-statement batches before they reach Oracle.
+  - Automatic **big-number precision preservation** promotes values beyond `float64` safe precision (`> 2^53 - 1` or > 15 significant digits) to exact strings so large IDs and account numbers never lose digits.
   - Passwords and TLS keys are stored in Grafana's encrypted `secureJsonData`.
   - Automatic recovery from dropped or restarted database connections without restarting Grafana.
   - Built-in memory and row guardrails (configurable row limit, 64 MiB result text cap, 128 MiB LOB fetch batch cap) and sanitized error messages that never expose credentials or connection strings.
+- **Timezone & Compatibility Options**
+  - Configurable `naiveTimeZone` for timezone-naive `DATE`/`TIMESTAMP` columns, plus optional `outputMode` (`typed` / `string`), `frameNameMode` (`refId` / `response`), and bare `$__from`/`$__to` macro expansion for smooth dashboard migrations.
 
 ## Compatibility
 

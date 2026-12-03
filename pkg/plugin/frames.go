@@ -17,7 +17,111 @@ const (
 	// maxFrameBytes bounds the text retained for one frame across all cells.
 	maxFrameBytes   = 64 * 1024 * 1024
 	truncatedSuffix = "…[truncated]"
+	// maxSafeFloat64Int is 2^53 - 1 (9007199254740991), the largest integer
+	// representable without precision loss in IEEE-754 float64 / JS Number.
+	maxSafeFloat64Int = int64(1<<53 - 1)
 )
+
+type frameOptions struct {
+	OutputMode    string
+	FrameNameMode string
+	NaiveLoc      *time.Location
+}
+
+func isNaiveTimeType(dbType string) bool {
+	u := strings.ToUpper(dbType)
+	if strings.Contains(u, "ZONE") || strings.Contains(u, "TZ") {
+		return false
+	}
+	return u == "DATE" || u == "TIMESTAMP" || strings.HasPrefix(u, "TIMESTAMP(")
+}
+
+func reinterpretNaiveTime(t time.Time, loc *time.Location) time.Time {
+	if loc == nil {
+		return t
+	}
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), loc)
+}
+
+func normalizeDecimalString(s string) string {
+	s = strings.TrimSpace(s)
+	neg := false
+	if strings.HasPrefix(s, "-") {
+		neg = true
+		s = s[1:]
+	} else if strings.HasPrefix(s, "+") {
+		s = s[1:]
+	}
+	intPart, fracPart, hasDot := strings.Cut(s, ".")
+	intPart = strings.TrimLeft(intPart, "0")
+	if intPart == "" {
+		intPart = "0"
+	}
+	if hasDot {
+		fracPart = strings.TrimRight(fracPart, "0")
+	}
+	if intPart == "0" && fracPart == "" {
+		return "0"
+	}
+	var b strings.Builder
+	if neg {
+		b.WriteByte('-')
+	}
+	b.WriteString(intPart)
+	if fracPart != "" {
+		b.WriteByte('.')
+		b.WriteString(fracPart)
+	}
+	return b.String()
+}
+
+// isFloat64Exact reports whether a decimal numeric string can be stored as a
+// float64 (and transmitted via JSON to JS) without losing any significant digit.
+func isFloat64Exact(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return true
+	}
+	if !strings.ContainsAny(raw, ".eE") {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return false
+		}
+		return n >= -maxSafeFloat64Int && n <= maxSafeFloat64Int
+	}
+	if strings.ContainsAny(raw, "eE") {
+		return true
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return false
+	}
+	rt := strconv.FormatFloat(f, 'f', -1, 64)
+	return normalizeDecimalString(raw) == normalizeDecimalString(rt)
+}
+
+func promoteNumericFieldToString(f *data.Field) *data.Field {
+	n := f.Len()
+	out := make([]*string, n)
+	for i := 0; i < n; i++ {
+		if f.NilAt(i) {
+			continue
+		}
+		var s string
+		switch x := f.At(i).(type) {
+		case *int64:
+			s = strconv.FormatInt(*x, 10)
+		case *float64:
+			s = strconv.FormatFloat(*x, 'f', -1, 64)
+		default:
+			s = fmt.Sprint(f.At(i))
+		}
+		out[i] = &s
+	}
+	nf := data.NewField(f.Name, f.Labels, out)
+	nf.Config = f.Config
+	return nf
+}
 
 func truncateString(s string, maxBytes int) (string, bool) {
 	if len(s) <= maxBytes {
@@ -122,52 +226,101 @@ func appendValue(f *data.Field, v any) error {
 }
 
 func appendColumnValue(f *data.Field, v any, isJSON bool) (bool, error) {
+	_, truncated, err := appendColumnValueWithOptions(f, v, isJSON, false, nil)
+	return truncated, err
+}
+
+func appendColumnValueWithOptions(f *data.Field, v any, isJSON bool, stringMode bool, naiveLoc *time.Location) (*data.Field, bool, error) {
 	switch n := v.(type) {
 	case goora.Number:
 		var err error
 		v, err = (&n).String()
 		if err != nil {
-			return false, err
+			return f, false, err
 		}
 	case *goora.Number:
 		if n != nil {
 			var err error
 			v, err = n.String()
 			if err != nil {
-				return false, err
+				return f, false, err
 			}
 		} else {
 			v = nil
 		}
 	}
+	if stringMode {
+		if v == nil {
+			s := "(null)"
+			f.Append(&s)
+			return f, false, nil
+		}
+		switch x := v.(type) {
+		case time.Time:
+			s := reinterpretNaiveTime(x, naiveLoc).Format(time.RFC3339Nano)
+			f.Append(&s)
+			return f, false, nil
+		case goora.TimeStamp:
+			s := reinterpretNaiveTime(time.Time(x), naiveLoc).Format(time.RFC3339Nano)
+			f.Append(&s)
+			return f, false, nil
+		case goora.TimeStampTZ:
+			s := time.Time(x).Format(time.RFC3339Nano)
+			f.Append(&s)
+			return f, false, nil
+		}
+		var s string
+		var truncated bool
+		if isJSON {
+			s, truncated = jsonTextValueCapped(v)
+		} else {
+			s, truncated = textValueCapped(v)
+		}
+		f.Append(&s)
+		return f, truncated, nil
+	}
 	if v == nil {
 		f.Append(nil)
-		return false, nil
+		return f, false, nil
 	}
 	switch f.Type() {
 	case data.FieldTypeNullableTime:
 		var t time.Time
 		switch x := v.(type) {
 		case time.Time:
-			t = x
+			t = reinterpretNaiveTime(x, naiveLoc)
 		case goora.TimeStamp:
-			t = time.Time(x)
+			t = reinterpretNaiveTime(time.Time(x), naiveLoc)
 		case goora.TimeStampTZ:
 			t = time.Time(x)
 		default:
-			return false, fmt.Errorf("column %s: unexpected timestamp type", f.Name)
+			return f, false, fmt.Errorf("column %s: unexpected timestamp type", f.Name)
 		}
 		f.Append(&t)
 	case data.FieldTypeNullableInt64:
-		n, e := strconv.ParseInt(fmt.Sprint(v), 10, 64)
+		raw := fmt.Sprint(v)
+		if !isFloat64Exact(raw) {
+			f = promoteNumericFieldToString(f)
+			s, truncated := truncateString(raw, maxCellBytes)
+			f.Append(&s)
+			return f, truncated, nil
+		}
+		n, e := strconv.ParseInt(raw, 10, 64)
 		if e != nil {
-			return false, fmt.Errorf("column %s: integer overflow or invalid number", f.Name)
+			return f, false, fmt.Errorf("column %s: integer overflow or invalid number", f.Name)
 		}
 		f.Append(&n)
 	case data.FieldTypeNullableFloat64:
-		n, e := strconv.ParseFloat(fmt.Sprint(v), 64)
+		raw := fmt.Sprint(v)
+		if !isFloat64Exact(raw) {
+			f = promoteNumericFieldToString(f)
+			s, truncated := truncateString(raw, maxCellBytes)
+			f.Append(&s)
+			return f, truncated, nil
+		}
+		n, e := strconv.ParseFloat(raw, 64)
 		if e != nil {
-			return false, fmt.Errorf("column %s: invalid numeric value", f.Name)
+			return f, false, fmt.Errorf("column %s: invalid numeric value", f.Name)
 		}
 		f.Append(&n)
 	case data.FieldTypeNullableBool:
@@ -178,7 +331,7 @@ func appendColumnValue(f *data.Field, v any, isJSON bool) (bool, error) {
 		default:
 			n, e := strconv.ParseBool(fmt.Sprint(v))
 			if e != nil {
-				return false, fmt.Errorf("column %s: invalid boolean", f.Name)
+				return f, false, fmt.Errorf("column %s: invalid boolean", f.Name)
 			}
 			b = n
 		}
@@ -192,23 +345,36 @@ func appendColumnValue(f *data.Field, v any, isJSON bool) (bool, error) {
 			s, truncated = textValueCapped(v)
 		}
 		f.Append(&s)
-		return truncated, nil
+		return f, truncated, nil
 	}
-	return false, nil
+	return f, false, nil
 }
-func readFrame(rows *sql.Rows, ref string, maxRows int) (*data.Frame, error) {
+func readFrameWithOptions(rows *sql.Rows, ref string, maxRows int, opts frameOptions) (*data.Frame, error) {
 	cols, err := rows.ColumnTypes()
 	if err != nil {
 		return nil, err
 	}
-	frame := data.NewFrame(ref)
+	frameName := ref
+	if opts.FrameNameMode == "response" {
+		frameName = "response"
+	}
+	stringMode := opts.OutputMode == "string"
+	frame := data.NewFrame(frameName)
 	frame.RefID = ref
 	isJSON := make([]bool, len(cols))
+	colNaiveLoc := make([]*time.Location, len(cols))
 	for i, c := range cols {
 		p, s, ok := c.DecimalSize()
 		dbType := c.DatabaseTypeName()
 		isJSON[i] = strings.EqualFold(dbType, "JSON")
-		frame.Fields = append(frame.Fields, fieldFor(c.Name(), dbType, p, s, ok))
+		if opts.NaiveLoc != nil && isNaiveTimeType(dbType) {
+			colNaiveLoc[i] = opts.NaiveLoc
+		}
+		if stringMode {
+			frame.Fields = append(frame.Fields, data.NewField(c.Name(), nil, []*string{}))
+		} else {
+			frame.Fields = append(frame.Fields, fieldFor(c.Name(), dbType, p, s, ok))
+		}
 	}
 	vals := make([]any, len(cols))
 	dest := make([]any, len(cols))
@@ -234,10 +400,11 @@ func readFrame(rows *sql.Rows, ref string, maxRows int) (*data.Frame, error) {
 			return nil, err
 		}
 		for i, v := range vals {
-			truncated, err := appendColumnValue(frame.Fields[i], v, isJSON[i])
+			nf, truncated, err := appendColumnValueWithOptions(frame.Fields[i], v, isJSON[i], stringMode, colNaiveLoc[i])
 			if err != nil {
 				return nil, err
 			}
+			frame.Fields[i] = nf
 			if truncated {
 				cellTruncated = true
 			}

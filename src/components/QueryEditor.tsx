@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { QueryEditorProps } from '@grafana/data';
-import { SQLOptions, SQLQuery, SqlQueryEditor } from '@grafana/plugin-ui';
+import { EditorMode, SQLOptions, SQLQuery, SqlQueryEditor } from '@grafana/plugin-ui';
 
 import type { CrimsonGateDataSource } from '../datasource';
 import { ensureBuilderRawSql, normalizeBuilderSql, toEditorFormat, toWireFormat } from '../sql/oracle';
+import { OracleQuery } from '../types';
 
 export type Props = QueryEditorProps<CrimsonGateDataSource, SQLQuery, SQLOptions>;
 
@@ -27,14 +28,15 @@ export function QueryEditor(props: Props) {
     };
   }, [datasource]);
 
-  const editorQuery = useMemo<SQLQuery>(
-    () =>
-      normalizeBuilderSql({
-        ...query,
-        format: query.format === undefined ? undefined : toEditorFormat(query.format),
-      }),
-    [query]
-  );
+  const editorQuery = useMemo<SQLQuery>(() => {
+    const legacy = query as unknown as OracleQuery;
+    const legacySql = !query.rawSql?.trim() ? (legacy.o_sql?.trim() ? legacy.o_sql : legacy.o_parsed) : undefined;
+    return normalizeBuilderSql({
+      ...query,
+      ...(legacySql ? { rawSql: legacySql, editorMode: EditorMode.Code } : {}),
+      format: query.format === undefined ? undefined : toEditorFormat(query.format),
+    });
+  }, [query]);
 
   const onEditorChange = useCallback(
     (q: SQLQuery) => {
