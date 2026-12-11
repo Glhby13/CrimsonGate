@@ -45,14 +45,13 @@ Captured from a real Grafana 13.3.2 instance connected to Oracle Database 26ai F
 
 Looking for a **Grafana Oracle datasource** that works on **Grafana OSS** without an Enterprise license? CrimsonGate is built for that case.
 
-| | CrimsonGate | Typical alternatives |
+| | CrimsonGate | Grafana Labs official Oracle plugin |
 |---|---|---|
-| **License / cost** | Free, Apache-2.0 | Grafana Enterprise / Cloud subscription, or unmaintained community plugins |
-| **Runs on Grafana OSS** | Yes | Often Enterprise-only |
-| **Oracle Instant Client** | Not needed (pure-Go driver) | Usually required (CGO, `LD_LIBRARY_PATH`) |
-| **Alerting (backend plugin)** | Yes, server-side | Varies |
-| **Oracle versions** | 11gR2 – 26ai | Varies |
-| **Query editor** | Visual builder + SQL editor with macros | Often raw SQL only |
+| **License / cost** | Free, open source (Apache-2.0) | Commercial: requires Grafana Enterprise or a Grafana Cloud Pro/Advanced plan |
+| **Runs on Grafana OSS** | Yes, no license key | Needs an Enterprise license |
+| **Oracle Instant Client** | Not needed (pure-Go driver) | Not needed since v3 (also pure Go) |
+
+CrimsonGate also provides a visual query builder, a SQL editor with Grafana macros, template variables, annotations and server-side Unified Alerting. See [Features](#features) and the [Compatibility](#compatibility) table for supported Grafana and Oracle versions. Comparison reflects the official plugin's public documentation at the time of writing.
 
 ## Overview
 
