@@ -9,12 +9,12 @@
   "backend": true,
   "executable": "gpx_crimsongate",
   "info": {
-    "description": "Grafana data source for Oracle Database",
+    "description": "Free, open-source Oracle datasource for Grafana OSS: SQL query builder, template variables, annotations and alerting. Pure-Go backend, no Oracle Instant Client required. Oracle 11g to 26ai.",
     "author": {
       "name": "Glhby13",
       "url": "https://github.com/Glhby13"
     },
-    "keywords": ["oracle", "sql", "database"],
+    "keywords": ["oracle", "oracle database", "datasource", "sql", "database", "alerting", "go", "grafana oracle"],
     "logos": {
       "small": "img/logo.png",
       "large": "img/logo.png"

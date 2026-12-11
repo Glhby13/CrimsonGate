@@ -1,15 +1,28 @@
-# CrimsonGate
+# CrimsonGate — Grafana Oracle Datasource Plugin (Open Source)
 
-**An open-source Oracle Database data source plugin for Grafana — powered by a pure-Go backend with no Oracle Instant Client required.**
+**CrimsonGate is a free, open-source Oracle Database data source plugin for Grafana OSS. Run SQL against Oracle 11g–26ai for dashboards, alerting and variables — pure-Go backend, no Oracle Instant Client required.**
 
 [![Release](https://img.shields.io/github/v/release/Glhby13/CrimsonGate?label=release)](https://github.com/Glhby13/CrimsonGate/releases)
 [![Grafana](https://img.shields.io/badge/Grafana-10.4.7%20--%2013.3.2-F46800)](https://grafana.com/)
 [![Oracle](https://img.shields.io/badge/Oracle%20Database-11gR2%20--%2026ai-F80000)](https://www.oracle.com/database/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-> **Unsigned plugin notice:** `v1.0.0` is distributed unsigned. Configure `allow_loading_unsigned_plugins = crimsongate-datasource` in Grafana (see [Installation](#installation)).
+> **Unsigned plugin notice:** CrimsonGate releases (current: `v1.1.1`) are distributed unsigned. Configure `allow_loading_unsigned_plugins = crimsongate-datasource` in Grafana (see [Installation](#installation)).
 
 ---
+
+## Why CrimsonGate?
+
+Looking for a **Grafana Oracle datasource** that works on **Grafana OSS** without an Enterprise license? CrimsonGate is built for that case.
+
+| | CrimsonGate | Typical alternatives |
+|---|---|---|
+| **License / cost** | Free, Apache-2.0 | Grafana Enterprise / Cloud subscription, or unmaintained community plugins |
+| **Runs on Grafana OSS** | Yes | Often Enterprise-only |
+| **Oracle Instant Client** | Not needed (pure-Go driver) | Usually required (CGO, `LD_LIBRARY_PATH`) |
+| **Alerting (backend plugin)** | Yes, server-side | Varies |
+| **Oracle versions** | 11gR2 – 26ai | Varies |
+| **Query editor** | Visual builder + SQL editor with macros | Often raw SQL only |
 
 ## Overview
 
@@ -66,7 +79,7 @@ Download the release archive (`crimsongate-datasource-<version>.zip`) and its `.
 ### 1. Verify the Checksum (Recommended)
 
 ```bash
-sha256sum -c crimsongate-datasource-1.0.0.zip.sha256
+sha256sum -c crimsongate-datasource-1.1.1.zip.sha256
 ```
 
 ### 2. Install the Plugin
@@ -76,7 +89,7 @@ Choose the method that matches your deployment:
 #### Option A — Grafana CLI
 
 ```bash
-grafana cli --pluginUrl ./crimsongate-datasource-1.0.0.zip plugins install crimsongate-datasource
+grafana cli --pluginUrl ./crimsongate-datasource-1.1.1.zip plugins install crimsongate-datasource
 ```
 
 #### Option B — Manual Installation
@@ -84,7 +97,7 @@ grafana cli --pluginUrl ./crimsongate-datasource-1.0.0.zip plugins install crims
 Unzip the archive into Grafana's plugins directory (`/var/lib/grafana/plugins` by default; check `[paths] plugins` in `grafana.ini`):
 
 ```bash
-unzip crimsongate-datasource-1.0.0.zip -d /var/lib/grafana/plugins/
+unzip crimsongate-datasource-1.1.1.zip -d /var/lib/grafana/plugins/
 # Expected layout:
 # /var/lib/grafana/plugins/crimsongate-datasource/{plugin.json,module.js,gpx_crimsongate_linux_*}
 ```
@@ -92,7 +105,7 @@ unzip crimsongate-datasource-1.0.0.zip -d /var/lib/grafana/plugins/
 #### Option C — Docker
 
 ```bash
-unzip crimsongate-datasource-1.0.0.zip -d ./plugins
+unzip crimsongate-datasource-1.1.1.zip -d ./plugins
 
 docker run -d -p 3000:3000 \
   -v "$PWD/plugins/crimsongate-datasource:/var/lib/grafana/plugins/crimsongate-datasource:ro" \
@@ -236,6 +249,26 @@ ORDER BY region_name
 
 ---
 
+## FAQ
+
+### How do I connect Grafana to Oracle Database?
+Install CrimsonGate (see [Installation](#installation)), add a new data source of type **CrimsonGate**, then enter host, port, and a Service Name, SID, or TNS descriptor with a read-only Oracle user. See [Configuration](#configuration).
+
+### Is there a free Grafana Oracle datasource for Grafana OSS?
+Yes. CrimsonGate is Apache-2.0 licensed and runs on Grafana OSS 10.4.7 through 13.3.2.
+
+### Do I need Oracle Instant Client?
+No. The Go backend uses a pure-Go Oracle driver, so there is no CGO, Instant Client, or `LD_LIBRARY_PATH` to manage, including in minimal container images.
+
+### Which Oracle versions are supported?
+Oracle Database 11gR2, 12c, 19c, 21c, 23ai and 26ai (tested on 11g XE, 19c, 21c XE and 26ai Free). 11g uses `ROWNUM`, 12c+ uses `FETCH FIRST`.
+
+### Does it support Grafana alerting and template variables?
+Yes. It is a full backend data source, so Unified Alerting rules run server-side, and SQL variable queries with `__text` / `__value` are supported.
+
+### Can it modify my data?
+Not by default. A read-only SQL guard rejects anything except `SELECT` / `WITH`, and you should still connect with a read-only Oracle account.
+
 ## Troubleshooting
 
 | Symptom | Cause & Fix |
@@ -294,7 +327,7 @@ For local multi-version Oracle testing (11g / 19c / 21c / 26ai), TCPS verificati
 - Always use a dedicated **read-only** Oracle account — CrimsonGate executes whatever SQL a Grafana editor writes.
 - Use **TCPS (`tcps`)** with a CA certificate over untrusted networks.
 - Error messages displayed in Grafana are sanitized to prevent leaking credentials, hostnames, or DSNs.
-- **Known bundled dependency note:** Two upstream frontend advisories (`js-cookie` 2.x and `i18next` 23 via `@grafana/plugin-ui` 0.16.1) remain in `v1.0.0` to preserve Grafana 10.4–12.x compatibility; see [CHANGELOG.md](CHANGELOG.md) for details.
+- **Known bundled dependency note:** Two upstream frontend advisories (`js-cookie` 2.x and `i18next` 23 via `@grafana/plugin-ui` 0.16.1) remain in the current release to preserve Grafana 10.4–12.x compatibility; see [CHANGELOG.md](CHANGELOG.md) for details.
 - Please report security vulnerabilities privately to the repository maintainer rather than opening a public issue.
 
 ## License
