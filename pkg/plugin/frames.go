@@ -53,7 +53,9 @@ func isFloat64Exact(raw string) bool {
 	if raw == "" {
 		return true
 	}
-	if strings.ContainsAny(raw, ".eE") {
+	// Anything that is not a plain decimal integer (decimals, exponents, and the
+	// BINARY_FLOAT/BINARY_DOUBLE tokens NaN, Inf, -Inf) is a float64 value.
+	if !isPlainInteger(raw) {
 		return true
 	}
 	n, err := strconv.ParseInt(raw, 10, 64)
@@ -61,6 +63,22 @@ func isFloat64Exact(raw string) bool {
 		return false
 	}
 	return n >= -maxSafeFloat64Int && n <= maxSafeFloat64Int
+}
+
+// isPlainInteger reports whether s is an optionally signed run of ASCII digits.
+func isPlainInteger(s string) bool {
+	if s != "" && (s[0] == '-' || s[0] == '+') {
+		s = s[1:]
+	}
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func promoteNumericFieldToString(f *data.Field) *data.Field {

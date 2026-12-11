@@ -521,11 +521,12 @@ func runDatatypeChecks(t *testing.T, ctx context.Context, db *sql.DB, d *Datasou
 	if v, ok := f.Fields[0].At(0).(*int64); !ok || v == nil || *v != 42 {
 		t.Fatalf("int_pos=%v, want int64(42)", f.Fields[0].At(0))
 	}
-	if v, ok := f.Fields[1].At(0).(*int64); !ok || v == nil || *v != -9007199254740993 {
-		t.Fatalf("int_exact64=%v, want exact -9007199254740993", f.Fields[1].At(0))
+	// Integers outside the float64/JS safe range are returned as exact decimal strings (v1.1.0+).
+	if v, ok := f.Fields[1].At(0).(*string); !ok || v == nil || *v != "-9007199254740993" {
+		t.Fatalf("int_exact64=%v, want exact string -9007199254740993", f.Fields[1].At(0))
 	}
-	if v, ok := f.Fields[2].At(0).(*float64); !ok || v == nil || math.Abs(*v-1.2345678901234568e37)/1.2345678901234568e37 > 1e-12 {
-		t.Fatalf("num_p38=%v", f.Fields[2].At(0))
+	if v, ok := f.Fields[2].At(0).(*string); !ok || v == nil || *v != "12345678901234567890123456789012345678" {
+		t.Fatalf("num_p38=%v, want exact string", f.Fields[2].At(0))
 	}
 	if v, ok := f.Fields[3].At(0).(*float64); !ok || v == nil || math.Abs(*v-12345.678901) > 1e-9 {
 		t.Fatalf("dec_val=%v, want 12345.678901", f.Fields[3].At(0))

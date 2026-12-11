@@ -10,6 +10,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	goora "github.com/sijms/go-ora/v2"
 	"github.com/sijms/go-ora/v2/configurations"
+	"net"
 	"net/url"
 	"strings"
 	"testing"
@@ -521,5 +522,112 @@ func TestMacroQuotedIdentifiers(t *testing.T) {
 				t.Fatalf("got %q, want substring %q", got, tc.wantContains)
 			}
 		})
+	}
+}
+
+func TestEpochTimeColumnRangeIsValidated(t *testing.T) {
+	run := func(v float64) backend.DataResponse {
+		db, m, e := sqlmock.New()
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer func() { _ = db.Close() }()
+		m.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
+			sqlmock.NewColumn("time").OfType("NUMBER", float64(0)),
+			sqlmock.NewColumn("v").OfType("NUMBER", float64(0)),
+		).AddRow(v, 1.0))
+		d := Datasource{db: db, settings: &models.PluginSettings{QueryTimeoutSeconds: 2, MaxRows: 10}}
+		return d.query(context.Background(), backend.DataQuery{RefID: "A", JSON: []byte(`{"rawSql":"SELECT 1","format":"time_series"}`)})
+	}
+	if r := run(1700000000); r.Error != nil {
+		t.Fatalf("epoch seconds rejected: %v", r.Error)
+	}
+	// Milliseconds overflow int64 nanoseconds and used to silently become a garbage date.
+	r := run(1700000000000)
+	if r.Error == nil || !strings.Contains(r.Error.Error(), "out of range") {
+		t.Fatalf("epoch milliseconds not rejected: %v", r.Error)
+	}
+}
+
+func TestInvalidSettingsSurfaceTheReasonInsteadOfAGenericError(t *testing.T) {
+	src := backend.DataSourceInstanceSettings{
+		JSONData:                []byte(`{"host":"","port":1521,"serviceName":"X","user":"U"}`),
+		DecryptedSecureJSONData: map[string]string{"password": "p"},
+	}
+	inst, err := NewDatasource(context.Background(), src)
+	if err != nil {
+		t.Fatalf("NewDatasource must not fail (Grafana would hide the reason): %v", err)
+	}
+	d := inst.(*Datasource)
+	resp, err := d.QueryData(context.Background(), &backend.QueryDataRequest{Queries: []backend.DataQuery{{RefID: "A", JSON: []byte(`{"rawSql":"SELECT 1 FROM dual"}`)}}})
+	if err != nil || resp.Responses["A"].Error == nil || !strings.Contains(resp.Responses["A"].Error.Error(), "invalid host") {
+		t.Fatalf("query error = %v (err %v), want 'invalid host'", resp.Responses["A"].Error, err)
+	}
+	h, _ := d.CheckHealth(context.Background(), nil)
+	if h.Status != backend.HealthStatusError || !strings.Contains(h.Message, "invalid host") {
+		t.Fatalf("health = %+v", h)
+	}
+	d.Dispose() // must not panic without a db
+}
+
+func TestTLSHandshakeAgainstPlainListenerGetsAHint(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			c, e := ln.Accept()
+			if e != nil {
+				return
+			}
+			_ = c.Close() // a plain-text listener drops the TLS ClientHello
+		}
+	}()
+	s := &models.PluginSettings{
+		ConnectionType: "serviceName", Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, ServiceName: "X", User: "U",
+		TLSMode: "tcps", QueryTimeoutSeconds: 3, Secrets: models.SecretPluginSettings{Password: "p"},
+	}
+	c, e := connector(s)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, e = c.Connect(ctx)
+	if e == nil || !strings.Contains(safeError(e), "TCPS") {
+		t.Fatalf("safeError = %q (err %v), want a TCPS handshake hint", safeError(e), e)
+	}
+}
+
+func TestQueryDataRunsIndependentQueriesConcurrently(t *testing.T) {
+	db, m, e := sqlmock.New()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer func() { _ = db.Close() }()
+	m.MatchExpectationsInOrder(false)
+	for i := 0; i < 4; i++ {
+		m.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows([]string{"N"}).AddRow(1)).WillDelayFor(150 * time.Millisecond)
+	}
+	d := Datasource{db: db, settings: &models.PluginSettings{QueryTimeoutSeconds: 5, MaxRows: 10, MaxOpenConns: 4}}
+	var qs []backend.DataQuery
+	for _, id := range []string{"A", "B", "C", "D"} {
+		qs = append(qs, backend.DataQuery{RefID: id, JSON: []byte(`{"rawSql":"SELECT 1 FROM dual"}`)})
+	}
+	start := time.Now()
+	resp, err := d.QueryData(context.Background(), &backend.QueryDataRequest{Queries: qs})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"A", "B", "C", "D"} {
+		if r, ok := resp.Responses[id]; !ok || r.Error != nil || len(r.Frames) != 1 {
+			t.Fatalf("response %s = %+v", id, r)
+		}
+	}
+	if elapsed > 450*time.Millisecond {
+		t.Fatalf("4 x 150ms queries took %v; expected them to overlap (< ~450ms)", elapsed)
 	}
 }

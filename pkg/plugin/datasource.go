@@ -11,11 +11,13 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/instancemgmt"
 	"github.com/grafana/grafana-plugin-sdk-go/data"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -30,20 +32,25 @@ type Datasource struct {
 	db       *sql.DB
 	settings *models.PluginSettings
 	naiveLoc *time.Location
+	// initErr is set when the saved settings are invalid. The instance is still returned so queries,
+	// health checks and resource calls can show the reason; a factory error is reduced by Grafana to
+	// "An error occurred within the plugin".
+	initErr string
 }
 
 func NewDatasource(_ context.Context, source backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
+	// Settings validation messages are static strings that never echo user input, so they are safe to show.
 	s, err := models.LoadPluginSettings(source)
 	if err != nil {
-		return nil, err
+		return &Datasource{initErr: err.Error()}, nil
 	}
 	naiveLoc, err := models.ParseTimeZone(s.NaiveTimeZone)
 	if err != nil {
-		return nil, err
+		return &Datasource{initErr: err.Error()}, nil
 	}
 	c, err := connector(s)
 	if err != nil {
-		return nil, err
+		return &Datasource{initErr: safeError(err)}, nil
 	}
 	db := sql.OpenDB(c)
 	configurePool(db, s)
@@ -69,6 +76,9 @@ func (d *Datasource) Dispose() {
 		_ = d.db.Close()
 	}
 }
+
+// maxEpochSeconds is the largest |seconds| whose nanosecond value fits in an int64 (about year 2262).
+const maxEpochSeconds = float64(math.MaxInt64) / 1e9
 
 type queryFormat string
 
@@ -132,11 +142,49 @@ func (m queryModel) effectiveSQL() string {
 
 func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
 	r := backend.NewQueryDataResponse()
-	for _, q := range req.Queries {
-		r.Responses[q.RefID] = d.query(ctx, q)
+	if d.initErr != "" {
+		for _, q := range req.Queries {
+			r.Responses[q.RefID] = backend.ErrDataResponse(backend.StatusBadRequest, d.initErr)
+		}
+		return r, nil
 	}
+	// Queries of one request are independent (alert rules and mixed panels send several), so run them
+	// concurrently, bounded by the connection pool, instead of paying for each round trip in sequence.
+	pool := 1
+	if d.settings != nil {
+		pool = d.settings.MaxOpenConns
+	}
+	limit := min(max(pool, 1), maxParallelQueries, len(req.Queries))
+	if limit <= 1 {
+		for _, q := range req.Queries {
+			r.Responses[q.RefID] = d.query(ctx, q)
+		}
+		return r, nil
+	}
+	var (
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+		sem = make(chan struct{}, limit)
+	)
+	for _, q := range req.Queries {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(q backend.DataQuery) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			resp := d.query(ctx, q)
+			mu.Lock()
+			r.Responses[q.RefID] = resp
+			mu.Unlock()
+		}(q)
+	}
+	wg.Wait()
 	return r, nil
 }
+
+// maxParallelQueries caps how many queries of a single request run at the same time.
+const maxParallelQueries = 8
+
 func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.DataResponse {
 	var m queryModel
 	if len(q.JSON) == 0 {
@@ -198,6 +246,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 						n = float64(*x)
 					default:
 						return backend.ErrDataResponse(backend.StatusBadRequest, "time column must be a timestamp or epoch seconds")
+					}
+					if math.IsNaN(n) || math.Abs(n) > maxEpochSeconds {
+						return backend.ErrDataResponse(backend.StatusBadRequest, "time column epoch value is out of range: values must be seconds since 1970 (not milliseconds)")
 					}
 					t := time.Unix(0, int64(n*1e9)).UTC()
 					times[j] = &t
@@ -297,6 +348,9 @@ func (d *Datasource) version(ctx context.Context) (string, error) {
 	return v, nil
 }
 func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequest) (*backend.CheckHealthResult, error) {
+	if d.initErr != "" {
+		return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: d.initErr}, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(d.settings.QueryTimeoutSeconds)*time.Second)
 	defer cancel()
 	v, err := d.version(ctx)
@@ -312,6 +366,9 @@ func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResource
 			return err
 		}
 		return sender.Send(&backend.CallResourceResponse{Status: status, Headers: map[string][]string{"Content-Type": {"application/json"}}, Body: b})
+	}
+	if d.initErr != "" {
+		return send(http.StatusBadRequest, map[string]string{"error": d.initErr})
 	}
 	if req.Method != http.MethodGet {
 		return send(http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})

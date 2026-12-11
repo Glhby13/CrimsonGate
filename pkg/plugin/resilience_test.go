@@ -147,8 +147,13 @@ func TestSafeErrorMappingAndSanitization(t *testing.T) {
 		},
 		{
 			name: "unmapped ORA code strips details",
+			err:  errors.New(`ORA-01555: snapshot too old: rollback segment "SENSITIVE_UNDO" too small`),
+			want: "Oracle error ORA-01555",
+		},
+		{
+			name: "SQL authoring error uses static text without echoing identifiers",
 			err:  errors.New(`ORA-00942: table or view "SENSITIVE_TABLE" does not exist`),
-			want: "Oracle error ORA-00942",
+			want: "table or view does not exist, or the user has no access (ORA-00942)",
 		},
 		{
 			name: "TNSType 119 native JSON",

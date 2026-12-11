@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -18,6 +19,8 @@ func TestIsFloat64Exact(t *testing.T) {
 		"66.66666666666666666666666666666666666667",
 		"4.6666666666666666666666666666666666666667",
 		"123456789012345.6789",
+		// BINARY_FLOAT / BINARY_DOUBLE special values must stay float64.
+		"NaN", "Inf", "+Inf", "-Inf", "1E+30", "-1.5e-7",
 	}
 	for _, s := range exact {
 		if !isFloat64Exact(s) {
@@ -36,6 +39,26 @@ func TestIsFloat64Exact(t *testing.T) {
 		if isFloat64Exact(s) {
 			t.Errorf("expected isFloat64Exact(%q) = false", s)
 		}
+	}
+}
+
+func TestSpecialFloatValuesStayFloat64(t *testing.T) {
+	f := data.NewField("BF", nil, []*float64{})
+	var err error
+	for _, v := range []any{float32(3.25), "NaN", "Inf", "-Inf"} {
+		f, _, err = appendColumnValueWithOptions(f, v, false, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.Type() != data.FieldTypeNullableFloat64 {
+		t.Fatalf("column type = %v, want nullable float64 (NaN/Inf must not promote to string)", f.Type())
+	}
+	if v := f.At(1).(*float64); !math.IsNaN(*v) {
+		t.Fatalf("NaN row = %v", *v)
+	}
+	if v := f.At(2).(*float64); !math.IsInf(*v, 1) {
+		t.Fatalf("Inf row = %v", *v)
 	}
 }
 

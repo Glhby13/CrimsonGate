@@ -87,6 +87,7 @@ func connector(s *models.PluginSettings) (driver.Connector, error) {
 		zone:           s.SessionTimeZone,
 		dsn:            u.String(),
 		tlsConfig:      tlsConfig,
+		tlsEnabled:     s.TLSMode != "disable",
 		connectTimeout: time.Duration(s.QueryTimeoutSeconds) * time.Second,
 	}, nil
 }
@@ -96,6 +97,7 @@ type sessionConnector struct {
 	zone           string
 	dsn            string
 	tlsConfig      *tls.Config
+	tlsEnabled     bool
 	connectTimeout time.Duration
 }
 
@@ -163,6 +165,10 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	base.Dialer(td)
 	conn, err := base.Connect(ctx)
 	if err != nil {
+		// A plain-text listener drops a TLS ClientHello without a readable error; point at the likely cause.
+		if c.tlsEnabled && isBrokenConnErr(err) {
+			return nil, &sanitizedConnError{msg: "connection closed during the TLS (TCPS) handshake: check that the port is a TCPS listener (usually 2484) and that tlsMode matches the listener"}
+		}
 		return nil, err
 	}
 	if c.zone != "" {
@@ -764,6 +770,24 @@ var knownOracleErrors = map[string]string{
 	"ORA-28000": "account is locked (ORA-28000): contact your DBA to unlock the account",
 	"ORA-28001": "password has expired (ORA-28001): update the database user password",
 	"ORA-28002": "password will expire soon (ORA-28002): update the database user password",
+	// SQL authoring errors: static text only (driver text may echo SQL or identifiers).
+	"ORA-00900": "invalid SQL statement (ORA-00900)",
+	"ORA-00904": "invalid identifier (ORA-00904): a column or function name does not exist or is misspelled",
+	"ORA-00907": "missing right parenthesis (ORA-00907)",
+	"ORA-00911": "invalid character (ORA-00911): remove stray characters such as a leading BOM or unquoted symbols",
+	"ORA-00918": "column ambiguously defined (ORA-00918): qualify it with the table alias",
+	"ORA-00923": "FROM keyword not found where expected (ORA-00923)",
+	"ORA-00932": "inconsistent data types (ORA-00932)",
+	"ORA-00933": "SQL command not properly ended (ORA-00933)",
+	"ORA-00936": "missing expression (ORA-00936): check empty IN () lists and unresolved variables",
+	"ORA-00942": "table or view does not exist, or the user has no access (ORA-00942)",
+	"ORA-00979": "not a GROUP BY expression (ORA-00979)",
+	"ORA-01031": "insufficient privileges (ORA-01031)",
+	"ORA-01722": "invalid number (ORA-01722)",
+	"ORA-01756": "quoted string not properly terminated (ORA-01756)",
+	"ORA-01789": "query block has incorrect number of result columns (ORA-01789)",
+	"ORA-01843": "not a valid month (ORA-01843)",
+	"ORA-01861": "literal does not match format string (ORA-01861)",
 	"ORA-28860": "TLS connection failed (ORA-28860): check CA, certificate, hostname and wallet",
 	"ORA-29024": "TLS certificate validation failed (ORA-29024): check CA, certificate, hostname and wallet",
 }

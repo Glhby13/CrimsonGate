@@ -125,6 +125,7 @@ func validateMacroColumn(s string) error {
 func timestamp(t time.Time) string {
 	return "TO_TIMESTAMP_TZ('" + t.UTC().Format("2006-01-02 15:04:05.000000000") + " +00:00', 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')"
 }
+
 type macroOptions struct {
 	CompatTimeRangeMacro bool
 }
