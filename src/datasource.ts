@@ -89,12 +89,41 @@ export function frameToMetricFindValues(frame?: DataFrame): MetricFindValue[] {
   return values;
 }
 
+const SEARCH_FILTER_TOKEN = /\$__searchFilter\b|\$\{__searchFilter(?::\w+)?\}|\[\[__searchFilter(?::\w+)?\]\]/g;
+
+/**
+ * `$__searchFilter` is documented inside quotes (`LIKE '$__searchFilter'`). Grafana core SQL data sources also
+ * accept it bare (`LIKE $__searchFilter`), so a token outside any string literal is replaced by a quoted,
+ * escaped literal; a token inside a literal is left for template interpolation.
+ */
+export function quoteBareSearchFilter(sql: string, filter: string): string {
+  const literal = `'${escapeLiteral(filter)}'`;
+  let out = '';
+  let last = 0;
+  let inLiteral = false;
+  let pos = 0;
+  for (const m of sql.matchAll(SEARCH_FILTER_TOKEN)) {
+    const at = m.index ?? 0;
+    for (; pos < at; pos++) {
+      if (sql[pos] === "'") {
+        inLiteral = !inLiteral;
+      }
+    }
+    if (!inLiteral) {
+      out += sql.slice(last, at) + literal;
+      last = at + m[0].length;
+    }
+  }
+  return out + sql.slice(last);
+}
+
 export class CrimsonGateDataSource extends SqlDatasource {
   /** Oracle major version, loaded lazily from the `version` resource; undefined until known. */
   majorVersion?: number;
   private versionPromise?: Promise<number | undefined>;
   private columnCache = new Map<string, Promise<ColumnInfo[]>>();
   private userSchema?: string;
+  private metaRequestSeq = 0;
 
   constructor(
     instanceSettings: DataSourceInstanceSettings<OracleOptions>,
@@ -104,7 +133,9 @@ export class CrimsonGateDataSource extends SqlDatasource {
     // Override plugin-ui@0.16.1's interpolateVariable so single-value strings escape embedded quotes (`'` -> `''`).
     this.interpolateVariable = (value, variable) => {
       if (typeof value === 'string') {
-        return variable?.multi || variable?.includeAll ? this.getQueryModel().quoteLiteral(value) : escapeLiteral(value);
+        return variable?.multi || variable?.includeAll
+          ? this.getQueryModel().quoteLiteral(value)
+          : escapeLiteral(value);
       }
       if (typeof value === 'number') {
         return value;
@@ -255,10 +286,13 @@ export class CrimsonGateDataSource extends SqlDatasource {
     options?: { range?: DataQueryRequest['range']; searchFilter?: string }
   ): Promise<MetricFindValue[]> {
     const scoped: ScopedVars = {};
+    let sql = query;
     if (query.includes('__searchFilter')) {
-      scoped.__searchFilter = { value: `${options?.searchFilter ?? ''}%`, text: '' };
+      const filter = `${options?.searchFilter ?? ''}%`;
+      scoped.__searchFilter = { value: filter, text: '' };
+      sql = quoteBareSearchFilter(query, filter);
     }
-    const rawSql = this.templateSrv.replace(query, scoped, this.interpolateVariable);
+    const rawSql = this.templateSrv.replace(sql, scoped, this.interpolateVariable);
     const frame = await this.runMeta(rawSql, 'tempvar', options?.range);
     return frameToMetricFindValues(frame);
   }
@@ -273,13 +307,16 @@ export class CrimsonGateDataSource extends SqlDatasource {
 
   private runMeta(rawSql: string, refId: string, range?: DataQueryRequest['range']): Promise<DataFrame | undefined> {
     const queries = [{ refId, rawSql, format: 'table', datasource: this.getRef() }];
+    // backendSrv cancels an in-flight request that shares a requestId. Variables load in parallel and all use
+    // the same refId, so each call needs its own id or every variable but the last one is cancelled.
+    const requestId = `${refId}-${++this.metaRequestSeq}`;
     return lastValueFrom(
       getBackendSrv()
         .fetch<BackendDataSourceResponse>({
           url: '/api/ds/query',
           method: 'POST',
           data: { from: range?.from.valueOf().toString(), to: range?.to.valueOf().toString(), queries },
-          requestId: refId,
+          requestId,
         })
         .pipe(map((res) => toDataQueryResponse(res, queries as unknown as SQLQuery[]).data[0] as DataFrame | undefined))
     );

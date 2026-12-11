@@ -1,8 +1,11 @@
 import { DataSourceInstanceSettings, FieldType, ScopedVars, toDataFrame } from '@grafana/data';
 import { QueryFormat, SQLQuery } from '@grafana/plugin-ui';
 import { TemplateSrv } from '@grafana/runtime';
+import { of } from 'rxjs';
 
-import { CrimsonGateDataSource, frameToMetricFindValues, oracleTypeToRaqb } from './datasource';
+import * as runtime from '@grafana/runtime';
+
+import { CrimsonGateDataSource, frameToMetricFindValues, oracleTypeToRaqb, quoteBareSearchFilter } from './datasource';
 import { OracleOptions } from './types';
 
 const settings = {
@@ -176,5 +179,44 @@ describe('helpers', () => {
       fields: [{ name: 'OWNER', type: FieldType.string, values: ['HR', 'HR', 'SALES', null] }],
     });
     expect(frameToMetricFindValues(frame)).toEqual([{ text: 'HR' }, { text: 'SALES' }]);
+  });
+
+  describe('$__searchFilter', () => {
+    const ds = new CrimsonGateDataSource(settings, fakeTemplateSrv());
+
+    it('quotes a bare token and leaves one inside a literal for interpolation', () => {
+      expect(quoteBareSearchFilter('WHERE host LIKE $__searchFilter ORDER BY 1', 'a%')).toBe(
+        "WHERE host LIKE 'a%' ORDER BY 1"
+      );
+      expect(quoteBareSearchFilter('WHERE host LIKE UPPER(${__searchFilter})', "O'B%")).toBe(
+        "WHERE host LIKE UPPER('O''B%')"
+      );
+      expect(quoteBareSearchFilter("WHERE host LIKE '$__searchFilter'", 'a%')).toBe(
+        "WHERE host LIKE '$__searchFilter'"
+      );
+      expect(quoteBareSearchFilter("WHERE x = 'it''s' AND host LIKE $__searchFilter", '%')).toBe(
+        "WHERE x = 'it''s' AND host LIKE '%'"
+      );
+    });
+
+    it('sends a valid literal for a bare token in metricFindQuery', async () => {
+      const runMeta = jest.spyOn(ds as unknown as { runMeta: jest.Mock }, 'runMeta').mockResolvedValue(undefined);
+      await ds.metricFindQuery('SELECT h FROM T WHERE h LIKE $__searchFilter', { searchFilter: '' });
+      expect(runMeta).toHaveBeenCalledWith("SELECT h FROM T WHERE h LIKE '%'", 'tempvar', undefined);
+    });
+  });
+
+  it('gives every metadata/variable request its own requestId so parallel variables are not cancelled', async () => {
+    const ds = new CrimsonGateDataSource(settings, fakeTemplateSrv());
+    const fetch = jest.fn().mockReturnValue(of({ data: { results: {} } }));
+    const spy = jest.spyOn(runtime, 'getBackendSrv').mockReturnValue({ fetch } as unknown as runtime.BackendSrv);
+    try {
+      await Promise.all([ds.metricFindQuery('SELECT 1 FROM DUAL'), ds.metricFindQuery('SELECT 2 FROM DUAL')]);
+      const ids = fetch.mock.calls.map(([req]) => req.requestId);
+      expect(ids).toHaveLength(2);
+      expect(new Set(ids).size).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
