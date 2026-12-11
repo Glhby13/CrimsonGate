@@ -20,7 +20,18 @@
       "large": "img/logo.png"
     },
     "links": [{ "name": "GitHub", "url": "https://github.com/Glhby13/CrimsonGate" }],
-    "screenshots": [],
+    "screenshots": [
+      { "name": "Dashboard overview", "path": "img/screenshots/dashboard-overview.png" },
+      { "name": "Template variables from SQL", "path": "img/screenshots/template-variables.png" },
+      { "name": "SQL editor with Grafana macros", "path": "img/screenshots/sql-editor-macros.png" },
+      { "name": "Visual query builder", "path": "img/screenshots/visual-query-builder.png" },
+      { "name": "Unified Alerting on Oracle queries", "path": "img/screenshots/unified-alerting.png" },
+      { "name": "Connection, authentication and TLS settings", "path": "img/screenshots/config-connection-tls.png" },
+      {
+        "name": "Pool, timeout, time zone and read-only guard settings",
+        "path": "img/screenshots/config-advanced-safety.png"
+      }
+    ],
     "version": "%VERSION%",
     "updated": "%TODAY%"
   },

@@ -11,6 +11,36 @@
 
 ---
 
+## Screenshots
+
+Captured from a real Grafana 13.3.2 instance connected to Oracle Database 26ai Free.
+
+### Dashboards with time series, stats, tables and annotations
+
+![CrimsonGate dashboard with Oracle time series, stats, bar chart and tables](src/img/screenshots/dashboard-overview.png)
+
+### Template variables populated by SQL
+
+![Grafana template variable populated from an Oracle SQL query](src/img/screenshots/template-variables.png)
+
+### SQL editor with Grafana macros
+
+![CrimsonGate SQL code editor using $__timeGroupAlias and $__timeFilter macros](src/img/screenshots/sql-editor-macros.png)
+
+### Visual query builder (schemas, tables, columns, aggregations, group by)
+
+![CrimsonGate visual query builder generating Oracle SQL](src/img/screenshots/visual-query-builder.png)
+
+### Unified Alerting on Oracle queries
+
+![Grafana alert rule evaluating an Oracle query through CrimsonGate](src/img/screenshots/unified-alerting.png)
+
+### Connection, TLS, pool limits and safety options
+
+![CrimsonGate data source settings: connection type, authentication, TLS/TCPS](src/img/screenshots/config-connection-tls.png)
+
+![CrimsonGate additional settings: connection pool, timeouts, time zones, read-only SQL guard](src/img/screenshots/config-advanced-safety.png)
+
 ## Why CrimsonGate?
 
 Looking for a **Grafana Oracle datasource** that works on **Grafana OSS** without an Enterprise license? CrimsonGate is built for that case.
