@@ -4,6 +4,17 @@ Versions follow Semantic Versioning (`MAJOR.MINOR.PATCH`; pre-releases use `-bet
 
 ## Unreleased
 
+## 1.1.3 (2026-12-11)
+
+- **Fix `BINARY_FLOAT` / `BINARY_DOUBLE` `NaN` and `Infinity` turning the whole column into text** (regression since 1.1.0). They stay numeric `float64`; only integers outside the safe range are returned as exact strings.
+- **Fix silently wrong dates for epoch-millisecond `time` columns.** A `time` column in `time_series` queries must be seconds; milliseconds overflowed and produced a date in 2262. Out-of-range values now fail with a clear message.
+- **Clearer SQL errors.** Common Oracle errors (`ORA-00904`, `ORA-00942`, `ORA-00936`, `ORA-00933`, `ORA-00979`, ...) now show static explanatory text instead of only the error code. Messages still never echo identifiers or SQL from the database.
+- **Invalid datasource settings now explain themselves.** Queries, health checks and resource calls on a datasource with an invalid host, port, pool or timeout setting return the reason instead of Grafana's generic "An error occurred within the plugin".
+- **TCPS hint.** A TLS connection closed by a plain-text listener now says to check the TCPS port and `tlsMode` instead of "connection lost".
+- **Faster multi-query requests.** Independent queries in one request (alert rules, mixed panels) run concurrently, bounded by the connection pool, instead of one after another.
+- **Security:** built with Go 1.27.5 and `golang.org/x/net` 0.64.0, fixing the `govulncheck` findings GO-2026-7037, 7038, 7039, 7049, 7051 and 7052.
+- **Tests and docs:** the Oracle integration suite now matches the 1.1.0+ big-number behaviour and passes on Oracle 11g XE, 21c XE and 26ai Free; new `scripts/e2e-battery.mjs` runs 33 end-to-end checks against a running Grafana + Oracle stack; README precision note corrected.
+
 ## 1.1.2 (2026-12-11)
 
 - **Fix dashboards with several SQL variables on Grafana 13:** variable and metadata queries shared one request id, so Grafana cancelled all but the last variable query when variables loaded in parallel. The unresolved variables then expanded to `IN ()` and panels failed with `ORA-00936`. Each request now has its own id.

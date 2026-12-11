@@ -7,7 +7,7 @@
 [![Oracle](https://img.shields.io/badge/Oracle%20Database-11gR2%20--%2026ai-F80000)](https://www.oracle.com/database/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-> **Unsigned plugin notice:** CrimsonGate releases (current: `v1.1.2`) are distributed unsigned. Configure `allow_loading_unsigned_plugins = crimsongate-datasource` in Grafana (see [Installation](#installation)).
+> **Unsigned plugin notice:** CrimsonGate releases (current: `v1.1.3`) are distributed unsigned. Configure `allow_loading_unsigned_plugins = crimsongate-datasource` in Grafana (see [Installation](#installation)).
 
 ---
 
@@ -78,7 +78,7 @@ Because its Go backend uses a pure-Go Oracle wire-protocol driver, you do **not*
   - Configurable connection pool, query timeout, max rows, and session time zone.
 - **Operational Safety & Resilience**
   - Built-in **read-only SQL guard** (enabled by default) rejects non-`SELECT`/`WITH` statements and multi-statement batches before they reach Oracle.
-  - Automatic **big-number precision preservation** promotes values beyond `float64` safe precision (`> 2^53 - 1` or > 15 significant digits) to exact strings so large IDs and account numbers never lose digits.
+  - Automatic **big-number precision preservation** promotes integers outside the `float64` safe range (`|n| > 2^53 - 1`) to exact strings so large IDs and account numbers never lose digits. Decimals and ratios stay numeric `float64`, so values with more than about 15 significant decimal digits are rounded; cast them to text in SQL (`TO_CHAR(...)`) if you need every digit.
   - Passwords and TLS keys are stored in Grafana's encrypted `secureJsonData`.
   - Automatic recovery from dropped or restarted database connections without restarting Grafana.
   - Built-in memory and row guardrails (configurable row limit, 64 MiB result text cap, 128 MiB LOB fetch batch cap) and sanitized error messages that never expose credentials or connection strings.
@@ -108,7 +108,7 @@ Download the release archive (`crimsongate-datasource-<version>.zip`) and its `.
 ### 1. Verify the Checksum (Recommended)
 
 ```bash
-sha256sum -c crimsongate-datasource-1.1.2.zip.sha256
+sha256sum -c crimsongate-datasource-1.1.3.zip.sha256
 ```
 
 ### 2. Install the Plugin
@@ -118,7 +118,7 @@ Choose the method that matches your deployment:
 #### Option A — Grafana CLI
 
 ```bash
-grafana cli --pluginUrl ./crimsongate-datasource-1.1.2.zip plugins install crimsongate-datasource
+grafana cli --pluginUrl ./crimsongate-datasource-1.1.3.zip plugins install crimsongate-datasource
 ```
 
 #### Option B — Manual Installation
@@ -126,7 +126,7 @@ grafana cli --pluginUrl ./crimsongate-datasource-1.1.2.zip plugins install crims
 Unzip the archive into Grafana's plugins directory (`/var/lib/grafana/plugins` by default; check `[paths] plugins` in `grafana.ini`):
 
 ```bash
-unzip crimsongate-datasource-1.1.2.zip -d /var/lib/grafana/plugins/
+unzip crimsongate-datasource-1.1.3.zip -d /var/lib/grafana/plugins/
 # Expected layout:
 # /var/lib/grafana/plugins/crimsongate-datasource/{plugin.json,module.js,gpx_crimsongate_linux_*}
 ```
@@ -134,7 +134,7 @@ unzip crimsongate-datasource-1.1.2.zip -d /var/lib/grafana/plugins/
 #### Option C — Docker
 
 ```bash
-unzip crimsongate-datasource-1.1.2.zip -d ./plugins
+unzip crimsongate-datasource-1.1.3.zip -d ./plugins
 
 docker run -d -p 3000:3000 \
   -v "$PWD/plugins/crimsongate-datasource:/var/lib/grafana/plugins/crimsongate-datasource:ro" \
@@ -329,6 +329,10 @@ mage -v build:linux build:linuxARM64  # Backend  -> dist/gpx_crimsongate_linux_{
 Package the resulting `dist/` directory inside a top-level `crimsongate-datasource/` folder to create an installable zip archive.
 
 ### Local Development & Testing
+
+- **End-to-end API battery:** with the demo stack running (`docker compose --profile oracle-free up -d`), `GRAFANA_URL=http://127.0.0.1:3000 node scripts/e2e-battery.mjs` sends 33 checks through Grafana's query API (read-only guard, error messages, types, limits, macros, time series, concurrency, resource endpoints) and exits non-zero on failure.
+- **Oracle integration tests:** `go test -tags integration -count=1 ./pkg/plugin/` with `CG_IT_REQUIRED=26ai` (or `11g`, `19c`, `21c`) and the matching `CG_IT_<SLOT>_*` variables.
+
 
 ```bash
 npm run dev                  # Webpack watch mode
