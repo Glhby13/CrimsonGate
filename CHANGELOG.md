@@ -4,6 +4,12 @@ Versions follow Semantic Versioning (`MAJOR.MINOR.PATCH`; pre-releases use `-bet
 
 ## Unreleased
 
+## 1.1.2 (2026-12-11)
+
+- **Fix dashboards with several SQL variables on Grafana 13:** variable and metadata queries shared one request id, so Grafana cancelled all but the last variable query when variables loaded in parallel. The unresolved variables then expanded to `IN ()` and panels failed with `ORA-00936`. Each request now has its own id.
+- **Fix bare `$__searchFilter`:** `LIKE $__searchFilter` (without quotes, as in Grafana's own SQL data sources) reached Oracle as `LIKE %` (`ORA-00936` / `ORA-01013`). A token outside a string literal is now replaced by a quoted, escaped literal; the quoted form `'$__searchFilter'` keeps working.
+- **Docs:** README now includes real screenshots (also listed in `plugin.json`) and a Why/FAQ section.
+
 ## 1.1.1 (2026-12-03)
 
 - **Fix repeating decimals & ratios staying numeric:** only integers outside IEEE-754 `float64` safe range (`|n| > 2^53 - 1`) are promoted to exact strings. Fractional decimals and repeating ratios (such as `1/3`, `100*2/3`, or unrounded `AVG(...)`) always remain `float64` so ratio panels and `time_series` queries work reliably.

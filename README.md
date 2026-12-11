@@ -7,7 +7,7 @@
 [![Oracle](https://img.shields.io/badge/Oracle%20Database-11gR2%20--%2026ai-F80000)](https://www.oracle.com/database/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-> **Unsigned plugin notice:** CrimsonGate releases (current: `v1.1.1`) are distributed unsigned. Configure `allow_loading_unsigned_plugins = crimsongate-datasource` in Grafana (see [Installation](#installation)).
+> **Unsigned plugin notice:** CrimsonGate releases (current: `v1.1.2`) are distributed unsigned. Configure `allow_loading_unsigned_plugins = crimsongate-datasource` in Grafana (see [Installation](#installation)).
 
 ---
 
@@ -70,7 +70,7 @@ Because its Go backend uses a pure-Go Oracle wire-protocol driver, you do **not*
   - Native table output and time-series framing, including automatic long-to-wide conversion for multi-series queries and gap filling (`NULL`, `previous`, or constant value).
 - **Grafana Macros & Template Variables**
   - Full set of time-filter, time-bucket, and Unix-epoch macros (`$__timeFilter`, `$__timeGroupAlias`, `$__unixEpochFilter`, `$__interval`, and more).
-  - SQL variable queries with `__text` / `__value` columns, multi-value interpolation, and `$__searchFilter`.
+  - SQL variable queries with `__text` / `__value` columns, multi-value interpolation, and `$__searchFilter` (bare or inside quotes).
 - **Unified Alerting**
   - Full backend data source implementation — queries execute server-side in Grafana alert rules without requiring a browser session.
 - **Flexible Connectivity & TLS**
@@ -109,7 +109,7 @@ Download the release archive (`crimsongate-datasource-<version>.zip`) and its `.
 ### 1. Verify the Checksum (Recommended)
 
 ```bash
-sha256sum -c crimsongate-datasource-1.1.1.zip.sha256
+sha256sum -c crimsongate-datasource-1.1.2.zip.sha256
 ```
 
 ### 2. Install the Plugin
@@ -119,7 +119,7 @@ Choose the method that matches your deployment:
 #### Option A — Grafana CLI
 
 ```bash
-grafana cli --pluginUrl ./crimsongate-datasource-1.1.1.zip plugins install crimsongate-datasource
+grafana cli --pluginUrl ./crimsongate-datasource-1.1.2.zip plugins install crimsongate-datasource
 ```
 
 #### Option B — Manual Installation
@@ -127,7 +127,7 @@ grafana cli --pluginUrl ./crimsongate-datasource-1.1.1.zip plugins install crims
 Unzip the archive into Grafana's plugins directory (`/var/lib/grafana/plugins` by default; check `[paths] plugins` in `grafana.ini`):
 
 ```bash
-unzip crimsongate-datasource-1.1.1.zip -d /var/lib/grafana/plugins/
+unzip crimsongate-datasource-1.1.2.zip -d /var/lib/grafana/plugins/
 # Expected layout:
 # /var/lib/grafana/plugins/crimsongate-datasource/{plugin.json,module.js,gpx_crimsongate_linux_*}
 ```
@@ -135,7 +135,7 @@ unzip crimsongate-datasource-1.1.1.zip -d /var/lib/grafana/plugins/
 #### Option C — Docker
 
 ```bash
-unzip crimsongate-datasource-1.1.1.zip -d ./plugins
+unzip crimsongate-datasource-1.1.2.zip -d ./plugins
 
 docker run -d -p 3000:3000 \
   -v "$PWD/plugins/crimsongate-datasource:/var/lib/grafana/plugins/crimsongate-datasource:ro" \
