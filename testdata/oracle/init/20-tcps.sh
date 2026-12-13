@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# Oracle's 19c runUserScripts.sh *sources* *.sh files, so an `exit` here would end
+# the whole init run (and skip later scripts such as 20-tcps.sh). Run as a child instead.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  bash "${BASH_SOURCE[0]}"
+  return $?
+fi
+
 set -euo pipefail
 
 # Optional TCPS 2484 listener + auto-login wallet setup inside Oracle 19c/21c/Free containers.
@@ -98,6 +105,41 @@ if ! printf '%s\n' "${tcps_status}" | grep -Eqi 'PROTOCOL=tcps.*PORT=2484|PORT=2
   echo "LISTENER_TCPS is running without expected TCPS endpoint on port 2484" >&2
   printf '%s\n' "${tcps_status}" >&2
   exit 1
+fi
+
+# Some images (observed on 19c) never register services dynamically with the TCPS
+# listener, which then answers ORA-12514. Fall back to static registration.
+has_services() { lsnrctl status LISTENER_TCPS | grep -q '^Service "'; }
+for _ in 1 2 3 4 5; do
+  has_services && break
+  sleep 2
+done
+if ! has_services; then
+  service="${CG_TARGET_PDB:-${ORACLE_PDB:-FREEPDB1}}"
+  remove_marked_block "${listener_file}"
+  cat >> "${listener_file}" <<EOF
+# BEGIN CRIMSONGATE TCPS
+LISTENER_TCPS =
+  (DESCRIPTION_LIST =
+    (DESCRIPTION =
+      (ADDRESS = (PROTOCOL = TCPS)(HOST = 0.0.0.0)(PORT = 2484))
+    )
+  )
+SID_LIST_LISTENER_TCPS =
+  (SID_LIST =
+    (SID_DESC =
+      (GLOBAL_DBNAME = ${service})
+      (SID_NAME = ${ORACLE_SID})
+      (ORACLE_HOME = ${ORACLE_HOME})
+    )
+  )
+WALLET_LOCATION = (SOURCE = (METHOD = FILE) (METHOD_DATA = (DIRECTORY = ${wallet_dir})))
+SSL_CLIENT_AUTHENTICATION = ${client_auth}
+# END CRIMSONGATE TCPS
+EOF
+  lsnrctl stop LISTENER_TCPS >/dev/null
+  lsnrctl start LISTENER_TCPS >/dev/null
+  has_services || { echo "LISTENER_TCPS has no service registered" >&2; exit 1; }
 fi
 
 touch /tmp/crimsongate-tcps-ready

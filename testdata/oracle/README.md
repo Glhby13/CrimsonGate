@@ -186,6 +186,9 @@ and restart the Oracle container to retry the idempotent loader.
 
 ## Important change history
 
+- 2026-12-13: `init/10-demo.sh` and `20-tcps.sh` run as child processes when the image *sources*
+  them (19c), so the demo loader's `exit 0` no longer skips TCPS setup; `20-tcps.sh` falls back to
+  static service registration when the listener receives none (19c answered ORA-12514).
 - 2026-11-26: restrict Oracle bind mounts to seed/verification SQL and the test wallet; remove PKCS12 staging fallback and retain host CA/client keys outside container mounts.
 
 - 2026-11-26: Added OrbStack Docker Compose profiles (`oracle-free`, `oracle-xe21`,

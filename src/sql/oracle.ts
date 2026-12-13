@@ -181,7 +181,8 @@ interface WhereNode {
 }
 
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const ISO_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})?$/i;
+const ISO_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})?$/i;
 
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
   if (!Number.isInteger(year) || year < 1 || year > 9999) {
@@ -259,10 +260,7 @@ export function toOracleDateTimeLiteral(val: unknown, kind: 'date' | 'datetime')
     return undefined;
   }
   const [, y, mo, d, hh, mm, ss = '00', frac, tz] = dtMatch;
-  if (
-    !isValidCalendarDate(Number(y), Number(mo), Number(d)) ||
-    !isValidTimeParts(Number(hh), Number(mm), Number(ss))
-  ) {
+  if (!isValidCalendarDate(Number(y), Number(mo), Number(d)) || !isValidTimeParts(Number(hh), Number(mm), Number(ss))) {
     return undefined;
   }
   let tzSuffix = '';
@@ -618,19 +616,6 @@ export function quoteWhereStringIdentifiers(where: string): string {
   return out;
 }
 
-/** True when a RAQB JsonTree contains at least one rule node. */
-export function whereTreeHasRules(node: unknown): boolean {
-  if (!node || typeof node !== 'object') {
-    return false;
-  }
-  const n = node as WhereNode;
-  if (n.type === 'rule') {
-    return true;
-  }
-  const children = n.children1 ? Object.values(n.children1) : [];
-  return children.some((c) => whereTreeHasRules(c));
-}
-
 /**
  * Build Oracle SQL from the visual builder model.
  * Row limiting uses `FETCH FIRST n ROWS ONLY` on Oracle 12c+, otherwise a ROWNUM wrapper
@@ -656,7 +641,9 @@ export function toOracleRawSql(query: Pick<SQLQuery, 'sql' | 'dataset' | 'table'
     // Never fall back to RAQB's whereString when a tree exists: it uses MySQL-style \' escaping,
     // which Oracle does not honour (SQL injection). Fail closed on unsupported operators.
     whereClause = formatWhereJsonTree(sql.whereJsonTree, majorVersion);
-    if (whereClause === undefined && whereTreeHasRules(sql.whereJsonTree)) {
+    // Only an unsupported operator fails closed. A rule that is still being filled in (no field,
+    // operator or value yet) adds no condition; returning 1 = 0 for it blanked the panel.
+    if (!formatWhereNode(sql.whereJsonTree as WhereNode, majorVersion).supported) {
       whereClause = '1 = 0 /* unsupported filter operator */';
     }
   } else if (sql.whereString) {

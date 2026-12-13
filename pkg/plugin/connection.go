@@ -57,7 +57,11 @@ func connector(s *models.PluginSettings) (driver.Connector, error) {
 	}
 	u.RawQuery = q.Encode()
 	if _, err := configurations.ParseConfig(u.String()); err != nil {
-		return nil, fmt.Errorf("invalid Oracle connection descriptor or wallet configuration")
+		// These messages are static (no input echo) and typed so safeError keeps them.
+		if s.WalletPath != "" {
+			return nil, &sanitizedConnError{msg: "cannot load the Oracle wallet: walletPath must be a directory on the Grafana server containing cwallet.sso, or ewallet.p12 with the correct wallet password"}
+		}
+		return nil, &sanitizedConnError{msg: "invalid Oracle connection descriptor"}
 	}
 	c := goora.NewConnector(u.String()).(*goora.OracleConnector)
 	var tlsConfig *tls.Config
@@ -69,14 +73,14 @@ func connector(s *models.PluginSettings) (driver.Connector, error) {
 				roots = x509.NewCertPool()
 			}
 			if !roots.AppendCertsFromPEM([]byte(s.Secrets.TLSCACert)) {
-				return nil, fmt.Errorf("invalid tlsCACert PEM")
+				return nil, &sanitizedConnError{msg: "invalid tlsCACert PEM"}
 			}
 			cfg.RootCAs = roots
 		}
 		if s.Secrets.TLSClientCert != "" {
 			cert, err := tls.X509KeyPair([]byte(s.Secrets.TLSClientCert), []byte(s.Secrets.TLSClientKey))
 			if err != nil {
-				return nil, fmt.Errorf("invalid TLS client certificate/key")
+				return nil, &sanitizedConnError{msg: "invalid TLS client certificate/key"}
 			}
 			cfg.Certificates = []tls.Certificate{cert}
 		}
@@ -88,6 +92,7 @@ func connector(s *models.PluginSettings) (driver.Connector, error) {
 		dsn:            u.String(),
 		tlsConfig:      tlsConfig,
 		tlsEnabled:     s.TLSMode != "disable",
+		walletIgnored:  tlsConfig != nil && s.WalletPath != "",
 		connectTimeout: time.Duration(s.QueryTimeoutSeconds) * time.Second,
 	}, nil
 }
@@ -98,6 +103,7 @@ type sessionConnector struct {
 	dsn            string
 	tlsConfig      *tls.Config
 	tlsEnabled     bool
+	walletIgnored  bool // PEM settings replace the TLS config, so the wallet's certificates are unused
 	connectTimeout time.Duration
 }
 
@@ -168,6 +174,9 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		// A plain-text listener drops a TLS ClientHello without a readable error; point at the likely cause.
 		if c.tlsEnabled && isBrokenConnErr(err) {
 			return nil, &sanitizedConnError{msg: "connection closed during the TLS (TCPS) handshake: check that the port is a TCPS listener (usually 2484) and that tlsMode matches the listener"}
+		}
+		if c.walletIgnored && isTLSErr(err) {
+			return nil, &sanitizedConnError{msg: "TLS connection failed: PEM certificate settings replace the Oracle wallet certificates; use either the wallet or PEM certificates"}
 		}
 		return nil, err
 	}
@@ -792,6 +801,11 @@ var knownOracleErrors = map[string]string{
 	"ORA-29024": "TLS certificate validation failed (ORA-29024): check CA, certificate, hostname and wallet",
 }
 
+func isTLSErr(err error) bool {
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "certificate") || strings.Contains(lower, "tls:") || strings.Contains(lower, "x509:")
+}
+
 func safeError(err error) string {
 	if err == nil {
 		return ""
@@ -812,7 +826,7 @@ func safeError(err error) string {
 		}
 	}
 	lower := strings.ToLower(s)
-	if strings.Contains(lower, "certificate") || strings.Contains(lower, "tls:") || strings.Contains(lower, "x509:") {
+	if isTLSErr(err) {
 		return "TLS connection failed: check CA, certificate, hostname and wallet"
 	}
 	if isTimeoutErr(err) {

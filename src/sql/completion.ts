@@ -164,17 +164,22 @@ export interface CompletionSource {
   columns: (schema: string | undefined, table: string) => Promise<Array<{ name: string; type: string }>>;
 }
 
-const unquote = (s: string) => (s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1).replace(/""/g, '"') : s);
+// Oracle folds unquoted identifiers to upper case; quoted ones keep their case.
+const identifier = (s: string) =>
+  s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1).replace(/""/g, '"') : s.toUpperCase();
 
-/** Parse "SCHEMA"."TABLE" / schema.table tokens into an identifier. */
+/** Parse "SCHEMA"."TABLE" / schema.table / "schema." tokens into an identifier. */
 export function parseTableName(token: LinkedToken | null | undefined): TableIdentifier {
   const raw = token?.value ?? '';
   const parts = raw.match(/"(?:[^"]|"")*"|[^.]+/g) ?? [];
   const [first, second] = parts;
   if (first !== undefined && second !== undefined) {
-    return { schema: unquote(first), table: unquote(second) };
+    return { schema: identifier(first), table: identifier(second) };
   }
-  return { table: first !== undefined ? unquote(first) : undefined };
+  if (first !== undefined && raw.endsWith('.')) {
+    return { schema: identifier(first) }; // "HR." lists the tables of HR, not of the login user
+  }
+  return { table: first !== undefined ? identifier(first) : undefined };
 }
 
 const completionName = (n: string) => quoteIdentifierIfNeeded(n);

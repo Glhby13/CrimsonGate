@@ -15,7 +15,6 @@ import {
   defaultBuilderSql,
   normalizeBuilderSql,
   toWireFormat,
-  whereTreeHasRules,
 } from './oracle';
 import { parseTableName } from './completion';
 
@@ -58,6 +57,9 @@ describe('quoting', () => {
     expect(parseTableName({ value: '"HR"."EMP"' } as never)).toEqual({ schema: 'HR', table: 'EMP' });
     expect(parseTableName({ value: 'HR.EMP' } as never)).toEqual({ schema: 'HR', table: 'EMP' });
     expect(parseTableName({ value: 'EMP' } as never)).toEqual({ table: 'EMP' });
+    expect(parseTableName({ value: 'hr.' } as never)).toEqual({ schema: 'HR' });
+    expect(parseTableName({ value: '"Mixed".' } as never)).toEqual({ schema: 'Mixed' });
+    expect(parseTableName({ value: 'hr."emp"' } as never)).toEqual({ schema: 'HR', table: 'emp' });
   });
 });
 
@@ -298,28 +300,93 @@ describe('formatWhereJsonTree', () => {
       ['trimmed ISO date string', 'date', ' 2026-01-05 ', "CREATED_AT = DATE '2026-01-05'"],
       ['Date object for date', 'date', new Date('2026-11-28T15:30:00Z'), "CREATED_AT = DATE '2026-11-28'"],
       ['ISO datetime with space', 'datetime', '2026-11-28 14:30:05', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05'"],
-      ['ISO datetime with T and frac', 'datetime', '2026-11-28T14:30:05.123456', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05.123456'"],
+      [
+        'ISO datetime with T and frac',
+        'datetime',
+        '2026-11-28T14:30:05.123456',
+        "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05.123456'",
+      ],
       ['ISO datetime without seconds', 'datetime', '2026-11-28T14:30', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:00'"],
       ['ISO datetime UTC Z', 'datetime', '2026-11-28T14:30:05Z', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05 +00:00'"],
-      ['ISO datetime with offset', 'datetime', '2026-11-28T14:30:05+07:00', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05 +07:00'"],
-      ['Date object for datetime', 'datetime', new Date('2026-11-28T14:30:05.250Z'), "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05.250 +00:00'"],
+      [
+        'ISO datetime with offset',
+        'datetime',
+        '2026-11-28T14:30:05+07:00',
+        "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05 +07:00'",
+      ],
+      [
+        'Date object for datetime',
+        'datetime',
+        new Date('2026-11-28T14:30:05.250Z'),
+        "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05.250 +00:00'",
+      ],
       ['date-only in datetime field', 'datetime', '2026-11-28', "CREATED_AT = DATE '2026-11-28'"],
       ['valid leap day', 'date', '2024-02-29', "CREATED_AT = DATE '2024-02-29'"],
       ['non-leap Feb 29 falls back to quoted literal', 'date', '2025-02-29', "CREATED_AT = '2025-02-29'"],
       ['Feb 30 falls back to quoted literal', 'date', '2026-02-30', "CREATED_AT = '2026-02-30'"],
       ['Apr 31 falls back to quoted literal', 'date', '2026-04-31', "CREATED_AT = '2026-04-31'"],
       ['year 0000 falls back to quoted literal', 'date', '0000-01-01', "CREATED_AT = '0000-01-01'"],
-      ['min negative Oracle tz -12:00 valid', 'datetime', '2026-11-28T14:30:05-12:00', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05 -12:00'"],
-      ['tz -12:01 exceeds Oracle bound', 'datetime', '2026-11-28T14:30:05-12:01', "CREATED_AT = '2026-11-28T14:30:05-12:01'"],
-      ['tz -13:00 exceeds Oracle bound', 'datetime', '2026-11-28T14:30:05-13:00', "CREATED_AT = '2026-11-28T14:30:05-13:00'"],
-      ['max positive Oracle tz +14:00 valid', 'datetime', '2026-11-28T14:30:05+14:00', "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05 +14:00'"],
-      ['tz +14:01 exceeds Oracle bound', 'datetime', '2026-11-28T14:30:05+14:01', "CREATED_AT = '2026-11-28T14:30:05+14:01'"],
+      [
+        'min negative Oracle tz -12:00 valid',
+        'datetime',
+        '2026-11-28T14:30:05-12:00',
+        "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05 -12:00'",
+      ],
+      [
+        'tz -12:01 exceeds Oracle bound',
+        'datetime',
+        '2026-11-28T14:30:05-12:01',
+        "CREATED_AT = '2026-11-28T14:30:05-12:01'",
+      ],
+      [
+        'tz -13:00 exceeds Oracle bound',
+        'datetime',
+        '2026-11-28T14:30:05-13:00',
+        "CREATED_AT = '2026-11-28T14:30:05-13:00'",
+      ],
+      [
+        'max positive Oracle tz +14:00 valid',
+        'datetime',
+        '2026-11-28T14:30:05+14:00',
+        "CREATED_AT = TIMESTAMP '2026-11-28 14:30:05 +14:00'",
+      ],
+      [
+        'tz +14:01 exceeds Oracle bound',
+        'datetime',
+        '2026-11-28T14:30:05+14:01',
+        "CREATED_AT = '2026-11-28T14:30:05+14:01'",
+      ],
       ['invalid month falls back to quoted literal', 'date', '2026-13-01', "CREATED_AT = '2026-13-01'"],
-      ['invalid hour falls back to quoted literal', 'datetime', '2026-11-28 25:00:00', "CREATED_AT = '2026-11-28 25:00:00'"],
-      ['SQLi in date falls back to escaped literal', 'date', "2026-01-01' OR 1=1 --", "CREATED_AT = '2026-01-01'' OR 1=1 --'"],
-      ['SQLi in datetime falls back to escaped literal', 'datetime', "2026-01-01 00:00:00' OR 1=1 --", "CREATED_AT = '2026-01-01 00:00:00'' OR 1=1 --'"],
-      ['invalid Date object falls back to quoted literal', 'datetime', new Date('not-a-date'), "CREATED_AT = 'Invalid Date'"],
-      ['Date year > 9999 falls back to quoted literal', 'date', new Date(Date.UTC(10000, 0, 1)), `CREATED_AT = '${new Date(Date.UTC(10000, 0, 1))}'`],
+      [
+        'invalid hour falls back to quoted literal',
+        'datetime',
+        '2026-11-28 25:00:00',
+        "CREATED_AT = '2026-11-28 25:00:00'",
+      ],
+      [
+        'SQLi in date falls back to escaped literal',
+        'date',
+        "2026-01-01' OR 1=1 --",
+        "CREATED_AT = '2026-01-01'' OR 1=1 --'",
+      ],
+      [
+        'SQLi in datetime falls back to escaped literal',
+        'datetime',
+        "2026-01-01 00:00:00' OR 1=1 --",
+        "CREATED_AT = '2026-01-01 00:00:00'' OR 1=1 --'",
+      ],
+      [
+        'invalid Date object falls back to quoted literal',
+        'datetime',
+        new Date('not-a-date'),
+        "CREATED_AT = 'Invalid Date'",
+      ],
+      [
+        'Date year > 9999 falls back to quoted literal',
+        'date',
+        new Date(Date.UTC(10000, 0, 1)),
+        `CREATED_AT = '${new Date(Date.UTC(10000, 0, 1))}'`,
+      ],
       [
         'Date year 0 falls back to quoted literal',
         'date',
@@ -575,9 +642,17 @@ describe('toOracleRawSql fail-closed filters', () => {
     } as any);
     expect(sql).not.toContain('WHERE');
   });
-  it('whereTreeHasRules', () => {
-    expect(whereTreeHasRules(tree)).toBe(true);
-    expect(whereTreeHasRules({ type: 'group', children1: {} })).toBe(false);
+  it.each([
+    ['freshly added rule', { field: null, operator: null, value: [], valueSrc: [] }],
+    ['field picked, no operator', { field: 'NAME', operator: null, value: [] }],
+    ['operator picked, no value', { field: 'NAME', operator: 'equal', value: [undefined], valueSrc: ['value'] }],
+    ['between with one bound', { field: 'ID', operator: 'between', value: [1, undefined], valueType: ['number'] }],
+  ])('incomplete rule adds no WHERE: %s', (_label, properties) => {
+    const out = toOracleRawSql({
+      table: 'T',
+      sql: { columns: [col('NAME')], whereJsonTree: { type: 'group', children1: [{ type: 'rule', properties }] } },
+    } as any);
+    expect(out).not.toContain('WHERE');
   });
 });
 

@@ -631,3 +631,29 @@ func TestQueryDataRunsIndependentQueriesConcurrently(t *testing.T) {
 		t.Fatalf("4 x 150ms queries took %v; expected them to overlap (< ~450ms)", elapsed)
 	}
 }
+
+func TestConnectorSetupErrorsKeepTheirReason(t *testing.T) {
+	cases := map[string]struct{ jsonData, key, value, want string }{
+		"missing wallet": {`"tlsMode":"tcps","walletPath":"/nonexistent-wallet"`, "", "", "cannot load the Oracle wallet"},
+		"garbage CA":     {`"tlsMode":"tcps"`, "tlsCACert", "not a pem", "invalid tlsCACert PEM"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			secure := map[string]string{"password": "p"}
+			if tc.key != "" {
+				secure[tc.key] = tc.value
+			}
+			inst, err := NewDatasource(context.Background(), backend.DataSourceInstanceSettings{
+				JSONData:                []byte(`{"host":"db","port":2484,"serviceName":"X","user":"U",` + tc.jsonData + `}`),
+				DecryptedSecureJSONData: secure,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, _ := inst.(*Datasource).CheckHealth(context.Background(), nil)
+			if h.Status != backend.HealthStatusError || !strings.Contains(h.Message, tc.want) {
+				t.Fatalf("health = %+v, want %q", h, tc.want)
+			}
+		})
+	}
+}

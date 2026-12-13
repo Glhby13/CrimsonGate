@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# Oracle's 19c runUserScripts.sh *sources* *.sh files, so an `exit` here would end
+# the whole init run (and skip later scripts such as 20-tcps.sh). Run as a child instead.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  bash "${BASH_SOURCE[0]}"
+  return $?
+fi
+
 set -euo pipefail
 
 # Executed by Oracle container images on initialization and startup.

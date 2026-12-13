@@ -4,6 +4,14 @@ Versions follow Semantic Versioning (`MAJOR.MINOR.PATCH`; pre-releases use `-bet
 
 ## Unreleased
 
+## 1.1.4 (2026-12-13)
+
+- **Fix the query builder blanking the panel:** adding a filter row (before choosing its field, operator or value) generated `WHERE 1 = 0`, so the result silently showed "No data". Incomplete rules now add no condition; only an unsupported operator still fails closed.
+- **Fix code-editor autocomplete after `SCHEMA.`:** typing a schema name and a dot suggested the login user's tables instead of that schema's. Unquoted names are now matched in upper case, as Oracle does.
+- **Fix TLS setup errors hidden behind a generic message:** a missing or unreadable wallet, or an invalid CA / client certificate, showed "Oracle operation failed". The reason is shown again.
+- **Clearer wallet + PEM conflict:** PEM certificate settings replace the wallet certificates; when both are set and the handshake fails, the message now says so.
+- **Test harness:** TCPS now works on the Oracle 19c test profile (the init script no longer exits the whole init run, and the listener gets a static service registration when dynamic registration does not happen).
+
 ## 1.1.3 (2026-12-11)
 
 - **Fix `BINARY_FLOAT` / `BINARY_DOUBLE` `NaN` and `Infinity` turning the whole column into text** (regression since 1.1.0). They stay numeric `float64`; only integers outside the safe range are returned as exact strings.
