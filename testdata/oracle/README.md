@@ -186,6 +186,10 @@ and restart the Oracle container to retry the idempotent loader.
 
 ## Important change history
 
+- 2026-12-14: resilience tests pass the SID on the admin connection, so `LockedAndExpiredAccounts`
+  runs on SID targets (11g XE). `CG_IT_ORACLE_CONTAINER` must start with `crimsongate-oracle-`.
+- 2026-12-14: 8.5 h accelerated soak on 26ai at `727d007` (v1.1.4) passed: 604,775 queries, no errors
+  outside fault windows, 13 fault injections recovered (max 1.5 s), no panic, RSS slope 0.14 MB/h.
 - 2026-12-13: `init/10-demo.sh` and `20-tcps.sh` run as child processes when the image *sources*
   them (19c), so the demo loader's `exit 0` no longer skips TCPS setup; `20-tcps.sh` falls back to
   static service registration when the listener receives none (19c answered ORA-12514).

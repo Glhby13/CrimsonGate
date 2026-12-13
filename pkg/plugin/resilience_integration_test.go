@@ -456,6 +456,10 @@ func TestOracleResilience(t *testing.T) {
 			Path:   "/" + base.ServiceName,
 		}
 		q := url.Values{"CONNECTION TIMEOUT": {"15"}, "TIMEOUT": {"15"}}
+		// SID targets (Oracle 11g XE) have no service name, so the admin session needs the SID.
+		if base.ServiceName == "" && base.SID != "" {
+			q.Set("SID", base.SID)
+		}
 		if strings.EqualFold(adminUser, "SYS") {
 			q.Set("DBA PRIVILEGE", "SYSDBA")
 		}
