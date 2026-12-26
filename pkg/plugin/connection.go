@@ -215,7 +215,7 @@ func (c *sessionConnector) connect(ctx context.Context, td *trackedDialer) (driv
 	if err != nil {
 		// A plain-text listener drops a TLS ClientHello without a readable error; point at the likely cause.
 		if c.tlsEnabled && isBrokenConnErr(err) {
-			return nil, &sanitizedConnError{msg: "connection closed during the TLS (TCPS) handshake: check that the port is a TCPS listener (usually 2484) and that tlsMode matches the listener"}
+			return nil, &sanitizedConnError{msg: "connection closed during the TLS (TCPS) handshake: check that the port is a TCPS listener (usually 2484), that tlsMode matches the listener, and that a client certificate and key are set if the listener requires mutual TLS"}
 		}
 		if c.walletIgnored && isTLSErr(err) {
 			return nil, &sanitizedConnError{msg: "TLS connection failed: PEM certificate settings replace the Oracle wallet certificates; use either the wallet or PEM certificates"}
