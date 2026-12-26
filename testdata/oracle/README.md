@@ -186,6 +186,9 @@ and restart the Oracle container to retry the idempotent loader.
 
 ## Important change history
 
+- 2026-12-27: 1.1.5 verification: 2.25 h TCPS soak (179,992 queries), mutual TLS, silent network
+  drops (`soak/blackhole_proxy.py`), large results, several datasources sharing small pools, and
+  integration on 11g, 21c and 26ai. Found and fixed a pool that stayed stuck after a TLS outage.
 - 2026-12-14: resilience tests pass the SID on the admin connection, so `LockedAndExpiredAccounts`
   runs on SID targets (11g XE). `CG_IT_ORACLE_CONTAINER` must start with `crimsongate-oracle-`.
 - 2026-12-14: 8.5 h accelerated soak on 26ai at `727d007` (v1.1.4) passed: 604,775 queries, no errors

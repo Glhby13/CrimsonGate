@@ -80,3 +80,27 @@ nohup ./testdata/oracle/soak/sample-soak.sh \
 docker compose -f docker-compose.yaml -f testdata/oracle/soak/docker-compose.soak.yaml \
   --profile oracle-free --profile alert-webhook stop
 ```
+
+## Silently dropped connections (firewall / NAT timeout)
+
+`blackhole_proxy.py` sits between the plugin and Oracle and can stop forwarding without
+closing the sockets, which `docker pause` does not imitate (the kernel still sends ACKs).
+Run it on the compose network (`python:3.12-alpine`, service name `bhproxy`), point a
+datasource at it, and drive it through the control port:
+
+| Call | Effect |
+| --- | --- |
+| `POST /freeze` | existing connections go silent, new ones work |
+| `POST /freeze-all` | new connections are also accepted and never answered |
+| `POST /heal` | new connections work again; frozen ones stay dead |
+| `GET /stats` | open and frozen connection counts |
+
+`PROXY_TARGET` (default `oracle`), `PROXY_PORTS` (default `1521,2484`) and
+`PROXY_CONTROL_PORT` (default `8090`) override the defaults. For TCPS give the proxy a
+network alias that is listed in the server certificate (for example `oracle-xe11`).
+Publish the control port on `127.0.0.1` only; it has no authentication.
+
+Expected with 1.1.5: after `/freeze` and more than 5 s idle the next query succeeds within
+about 6 s; used immediately, at most one query fails; after `/freeze-all` and `/heal` the
+datasource recovers without a restart.
+
