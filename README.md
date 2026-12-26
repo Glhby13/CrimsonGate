@@ -81,6 +81,7 @@ Because its Go backend uses a pure-Go Oracle wire-protocol driver, you do **not*
   - Automatic **big-number precision preservation** promotes integers outside the `float64` safe range (`|n| > 2^53 - 1`) to exact strings so large IDs and account numbers never lose digits. Decimals and ratios stay numeric `float64`, so values with more than about 15 significant decimal digits are rounded; cast them to text in SQL (`TO_CHAR(...)`) if you need every digit.
   - Passwords and TLS keys are stored in Grafana's encrypted `secureJsonData`.
   - Automatic recovery from dropped or restarted database connections without restarting Grafana.
+  - Recovery after a firewall or NAT silently drops idle connections: the pool is replaced and a connection attempt never outlives the query timeout.
   - Built-in memory and row guardrails (configurable row limit, 64 MiB result text cap, 128 MiB LOB fetch batch cap) and sanitized error messages that never expose credentials or connection strings.
 - **Timezone & Compatibility Options**
   - Configurable `naiveTimeZone` for timezone-naive `DATE`/`TIMESTAMP` columns, plus optional `outputMode` (`typed` / `string`), `frameNameMode` (`refId` / `response`), and bare `$__from`/`$__to` macro expansion for smooth dashboard migrations.

@@ -30,7 +30,16 @@ const (
 	defaultConnMaxLifetime   = 4 * time.Hour
 	defaultConnMaxIdleTime   = 5 * time.Minute
 	defaultPingIdleThreshold = 5 * time.Second
+	// defaultPingTimeout bounds the checkout probe so a silently dropped connection
+	// cannot consume the whole query timeout.
+	defaultPingTimeout = 5 * time.Second
 )
+
+// networkHealth is shared by all connections of one datasource instance. When one
+// of them stops getting answers from the network (firewall/NAT timeout, pulled
+// cable), idle connections last used before that moment are discarded at checkout
+// instead of each costing one failed query.
+type networkHealth struct{ suspectNano atomic.Int64 }
 
 func connector(s *models.PluginSettings) (driver.Connector, error) {
 	u := url.URL{Scheme: "oracle", User: url.UserPassword(s.User, s.Secrets.Password), Host: net.JoinHostPort(s.Host, strconv.Itoa(s.Port)), Path: "/" + s.ServiceName}
@@ -93,6 +102,7 @@ func connector(s *models.PluginSettings) (driver.Connector, error) {
 		tlsConfig:      tlsConfig,
 		tlsEnabled:     s.TLSMode != "disable",
 		walletIgnored:  tlsConfig != nil && s.WalletPath != "",
+		health:         &networkHealth{},
 		connectTimeout: time.Duration(s.QueryTimeoutSeconds) * time.Second,
 	}, nil
 }
@@ -105,6 +115,7 @@ type sessionConnector struct {
 	tlsEnabled     bool
 	walletIgnored  bool // PEM settings replace the TLS config, so the wallet's certificates are unused
 	connectTimeout time.Duration
+	health         *networkHealth
 }
 
 // trackedConn wraps a dialed net.Conn to count bytes written to the wire
@@ -162,12 +173,38 @@ func (d *trackedDialer) currentConn() net.Conn {
 	return d.conn
 }
 
+// Connect bounds the whole logon by connectTimeout. database/sql opens pool
+// connections with a context that has no deadline, and the driver sets no read
+// deadline during the TLS handshake, so a silent peer would otherwise hold a
+// pool slot until the plugin restarts.
 func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	if c.connectTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.connectTimeout)
+		defer cancel()
+	}
+	td := &trackedDialer{dialer: net.Dialer{Timeout: c.connectTimeout, KeepAlive: defaultDialKeepAlive}}
+	// Closing the raw socket is the only thing that unblocks a pending handshake.
+	release := context.AfterFunc(ctx, func() {
+		if nc := td.currentConn(); nc != nil {
+			_ = nc.Close()
+		}
+	})
+	conn, err := c.connect(ctx, td)
+	if !release() && ctx.Err() != nil {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return nil, ctx.Err()
+	}
+	return conn, err
+}
+
+func (c *sessionConnector) connect(ctx context.Context, td *trackedDialer) (driver.Conn, error) {
 	base := goora.NewConnector(c.dsn).(*goora.OracleConnector)
 	if c.tlsConfig != nil {
 		base.WithTLSConfig(c.tlsConfig.Clone())
 	}
-	td := &trackedDialer{dialer: net.Dialer{Timeout: c.connectTimeout, KeepAlive: defaultDialKeepAlive}}
 	base.Dialer(td)
 	conn, err := base.Connect(ctx)
 	if err != nil {
@@ -192,7 +229,9 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 			return nil, err
 		}
 	}
-	return newResilientConn(conn, td.currentConn, defaultBreakGrace), nil
+	rc := newResilientConn(conn, td.currentConn, defaultBreakGrace)
+	rc.health = c.health
+	return rc, nil
 }
 
 // resilientConn wraps a driver.Conn so dead/reset idle connections are detected
@@ -213,6 +252,8 @@ type resilientConn struct {
 	closeErr          error
 	watchMu           sync.Mutex
 	activeStop        func()
+	health            *networkHealth
+	pingTimeout       time.Duration
 }
 
 var (
@@ -247,6 +288,7 @@ func newResilientConnWithOptions(inner driver.Conn, netConn func() net.Conn, bre
 		breakGrace:        breakGrace,
 		pingIdleThreshold: pingIdleThreshold,
 		now:               nowFn,
+		pingTimeout:       defaultPingTimeout,
 	}
 	rc.markHealthy()
 	return rc
@@ -254,6 +296,23 @@ func newResilientConnWithOptions(inner driver.Conn, netConn func() net.Conn, bre
 
 func (c *resilientConn) markHealthy() {
 	c.lastHealthyNano.Store(c.now().UnixNano())
+}
+
+// markNetworkSuspect records that the network stopped answering just now.
+func (c *resilientConn) markNetworkSuspect() {
+	if c.health != nil {
+		c.health.suspectNano.Store(c.now().UnixNano())
+	}
+}
+
+// predatesNetworkFailure reports whether this connection has not been proven alive
+// since another connection of the same datasource hit a network failure.
+func (c *resilientConn) predatesNetworkFailure() bool {
+	if c.health == nil {
+		return false
+	}
+	suspect := c.health.suspectNano.Load()
+	return suspect != 0 && c.lastHealthyNano.Load() < suspect
 }
 
 func (c *resilientConn) shouldPingOnCheckout() bool {
@@ -484,6 +543,10 @@ func (c *resilientConn) ResetSession(ctx context.Context) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if c.predatesNetworkFailure() {
+		c.bad.Store(true)
+		return driver.ErrBadConn
+	}
 	// Probe idle connections past pingIdleThreshold before statement dispatch so
 	// broken idle sessions (e.g. DB stop/restart) are discarded at checkout while
 	// fresh checkouts after recent server round-trips skip redundant pings.
@@ -492,11 +555,19 @@ func (c *resilientConn) ResetSession(ctx context.Context) error {
 	// return driver.ErrBadConn so database/sql retries transparently on a fresh conn).
 	if c.shouldPingOnCheckout() {
 		if p, ok := c.inner.(driver.Pinger); ok {
-			stop := c.watchContext(ctx)
-			err := p.Ping(ctx)
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			pingCtx, cancel := context.WithTimeout(ctx, c.pingTimeout)
+			defer cancel()
+			stop := c.watchContext(pingCtx)
+			err := p.Ping(pingCtx)
 			stop()
 			if err != nil {
 				c.bad.Store(true)
+				if errors.Is(pingCtx.Err(), context.DeadlineExceeded) || isTimeoutErr(err) {
+					c.markNetworkSuspect()
+				}
 				return driver.ErrBadConn
 			}
 			c.markHealthy()
@@ -540,6 +611,10 @@ func (c *resilientConn) watchContext(ctx context.Context) func() {
 				return
 			case <-timer.C:
 				c.bad.Store(true)
+				// No answer to the break request within the grace period.
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					c.markNetworkSuspect()
+				}
 				// Close the raw socket rather than only setting a deadline so
 				// subsequent driver SetDeadline calls cannot extend the hang.
 				c.closeRawNetConn()
@@ -691,10 +766,14 @@ func (c *resilientConn) classifyErr(ctx context.Context, err error, preSend bool
 	}
 	if ctx != nil && ctx.Err() != nil {
 		c.bad.Store(true)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			c.markNetworkSuspect()
+		}
 		return ctx.Err()
 	}
 	if isTimeoutErr(err) {
 		c.bad.Store(true)
+		c.markNetworkSuspect()
 		return err
 	}
 	if isBrokenConnErr(err) {

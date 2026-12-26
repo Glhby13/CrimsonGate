@@ -4,6 +4,9 @@ Versions follow Semantic Versioning (`MAJOR.MINOR.PATCH`; pre-releases use `-bet
 
 ## Unreleased
 
+- **Fix a datasource that stayed stuck after a network outage on TCPS:** a connection attempt whose TLS handshake got no answer never ended, kept its place in the connection pool, and every later query timed out until Grafana or the plugin was restarted. The whole logon is now bounded by the query timeout.
+- **Fix a run of failed queries after a firewall or NAT silently drops idle connections:** each dead pooled connection used up one query's full timeout (four failures in a row with four idle connections). The checkout probe is now limited to 5 seconds and, once one connection stops getting answers, the other connections last used before that are replaced without being probed. A statement already sent on a dead connection still fails once, because it is never replayed.
+
 ## 1.1.4 (2026-12-13)
 
 - **Fix the query builder blanking the panel:** adding a filter row (before choosing its field, operator or value) generated `WHERE 1 = 0`, so the result silently showed "No data". Incomplete rules now add no condition; only an unsupported operator still fails closed.

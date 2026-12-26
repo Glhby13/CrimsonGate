@@ -1229,3 +1229,60 @@ func TestResilientConnCheckoutPingIdleThreshold(t *testing.T) {
 		t.Fatalf("within-threshold checkout triggered unexpected ping (pings=%d)", got)
 	}
 }
+
+// TestSilentlyDroppedPoolRecoversOnFirstQuery models a firewall/NAT that forgets
+// idle connections: pings on them never answer. One query must recover within the
+// bounded ping timeout, and the other dead idle connections must be discarded
+// without being probed one by one.
+func TestSilentlyDroppedPoolRecoversOnFirstQuery(t *testing.T) {
+	health := &networkHealth{}
+	var dropped atomic.Int64 // connections up to this attempt number are dead
+	var pings atomic.Int64
+	sc := &stubConnector{}
+	sc.connect = func(attempt int64) (driver.Conn, error) {
+		stub := &stubConn{}
+		stub.queryFn = func(context.Context, string) (driver.Rows, error) { return &stubRows{}, nil }
+		stub.pingFn = func(ctx context.Context) error {
+			if attempt <= dropped.Load() {
+				pings.Add(1)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return nil
+		}
+		rc := newResilientConnWithOptions(&pingableStubConn{stub}, nil, time.Millisecond, 0, nil)
+		rc.health = health
+		rc.pingTimeout = 50 * time.Millisecond
+		return rc, nil
+	}
+	db := sql.OpenDB(sc)
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
+
+	held := make([]*sql.Conn, 4)
+	for i := range held {
+		c, err := db.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		held[i] = c
+	}
+	for _, c := range held {
+		_ = c.Close()
+	}
+	dropped.Store(4)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for i := 0; i < 4; i++ {
+		rows, err := db.QueryContext(ctx, "SELECT 1 FROM dual")
+		if err != nil {
+			t.Fatalf("query %d after silent drop: %v", i, err)
+		}
+		_ = rows.Close()
+	}
+	if got := pings.Load(); got != 1 {
+		t.Fatalf("dead connections probed %d times, want 1", got)
+	}
+}
