@@ -1286,3 +1286,21 @@ func TestSilentlyDroppedPoolRecoversOnFirstQuery(t *testing.T) {
 		t.Fatalf("dead connections probed %d times, want 1", got)
 	}
 }
+
+// A caller whose own deadline is nearly spent must not mark the whole pool as
+// suspect just because the checkout ping could not finish in time.
+func TestCallerDeadlineDoesNotMarkNetworkSuspect(t *testing.T) {
+	stub := &stubConn{pingFn: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
+	rc := newResilientConnWithOptions(&pingableStubConn{stub}, nil, time.Millisecond, 0, nil)
+	rc.health = &networkHealth{}
+	rc.pingTimeout = time.Second
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := rc.ResetSession(ctx); !errors.Is(err, driver.ErrBadConn) {
+		t.Fatalf("ResetSession = %v, want ErrBadConn", err)
+	}
+	if rc.health.suspectNano.Load() != 0 {
+		t.Fatal("caller deadline marked the network as suspect")
+	}
+}

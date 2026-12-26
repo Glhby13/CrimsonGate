@@ -161,6 +161,11 @@ func (d *trackedDialer) DialContext(ctx context.Context, network, addr string) (
 	d.mu.Lock()
 	d.conn = tc
 	d.mu.Unlock()
+	// The deadline may have passed before the socket was visible to Connect's watcher.
+	if err := ctx.Err(); err != nil {
+		_ = tc.Close()
+		return nil, err
+	}
 	return tc, nil
 }
 
@@ -565,7 +570,9 @@ func (c *resilientConn) ResetSession(ctx context.Context) error {
 			stop()
 			if err != nil {
 				c.bad.Store(true)
-				if errors.Is(pingCtx.Err(), context.DeadlineExceeded) || isTimeoutErr(err) {
+				// Only the probe's own limit says something about the network; a caller
+				// that arrived with its deadline almost spent does not.
+				if ctx.Err() == nil && (errors.Is(pingCtx.Err(), context.DeadlineExceeded) || isTimeoutErr(err)) {
 					c.markNetworkSuspect()
 				}
 				return driver.ErrBadConn
