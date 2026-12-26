@@ -892,6 +892,19 @@ func isTLSErr(err error) bool {
 	return strings.Contains(lower, "certificate") || strings.Contains(lower, "tls:") || strings.Contains(lower, "x509:")
 }
 
+// queryError reports an expired query deadline as a timeout: depending on which
+// side noticed first, the driver returns a cancel, a lost connection or a socket
+// error for the same slow statement.
+func queryError(ctx context.Context, err error) string {
+	// Compare the clock too: a socket error can arrive a few milliseconds after the
+	// deadline but before the context's timer has marked it as expired.
+	deadline, ok := ctx.Deadline()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || ok && !time.Now().Before(deadline) {
+		return safeError(context.DeadlineExceeded)
+	}
+	return safeError(err)
+}
+
 func safeError(err error) string {
 	if err == nil {
 		return ""
@@ -901,6 +914,11 @@ func safeError(err error) string {
 		return se.msg
 	}
 	s := err.Error()
+	// database/sql returns this to callers still waiting for a connection when the
+	// instance is disposed after the datasource settings changed.
+	if s == "sql: database is closed" {
+		return "datasource settings changed while the query was waiting: run it again"
+	}
 	if strings.Contains(s, "unable to decode oracle type TNSType(119)") {
 		return "native Oracle JSON requires JSON_SERIALIZE(column RETURNING CLOB) with go-ora v2"
 	}

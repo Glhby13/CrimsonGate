@@ -214,7 +214,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 	defer cancel()
 	rows, err := d.db.QueryContext(ctx, query)
 	if err != nil {
-		return backend.ErrDataResponse(backend.StatusBadRequest, safeError(err))
+		return backend.ErrDataResponse(backend.StatusBadRequest, queryError(ctx, err))
 	}
 	defer func() { _ = rows.Close() }()
 	frame, err := readFrameWithOptions(rows, q.RefID, d.settings.MaxRows, frameOptions{
@@ -223,7 +223,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 		NaiveLoc:      d.naiveLoc,
 	})
 	if err != nil {
-		return backend.ErrDataResponse(backend.StatusBadRequest, safeError(err))
+		return backend.ErrDataResponse(backend.StatusBadRequest, queryError(ctx, err))
 	}
 	if m.Format == queryFormatTimeSeries && len(frame.Fields) > 0 {
 		// Epoch grouping and user-supplied epoch time columns are seconds since UTC epoch.

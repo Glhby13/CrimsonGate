@@ -1304,3 +1304,31 @@ func TestCallerDeadlineDoesNotMarkNetworkSuspect(t *testing.T) {
 		t.Fatal("caller deadline marked the network as suspect")
 	}
 }
+
+func TestQueryErrorMessages(t *testing.T) {
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	for _, err := range []error{io.EOF, errors.New("ORA-01013: user requested cancel"), driver.ErrBadConn} {
+		if got := queryError(expired, err); got != "query timeout exceeded (deadline exceeded)" {
+			t.Fatalf("expired deadline with %v: %q", err, got)
+		}
+	}
+	if got := queryError(lateTimerContext{context.Background()}, io.EOF); got != "query timeout exceeded (deadline exceeded)" {
+		t.Fatalf("deadline passed, timer not fired yet: %q", got)
+	}
+	if got := queryError(context.Background(), io.EOF); got != "database connection lost; retry the query" {
+		t.Fatalf("lost connection within the deadline: %q", got)
+	}
+
+	db := sql.OpenDB(&stubConnector{})
+	_ = db.Close()
+	_, err := db.QueryContext(context.Background(), "SELECT 1 FROM dual")
+	if got := safeError(err); !strings.HasPrefix(got, "datasource settings changed") {
+		t.Fatalf("closed pool: %q", got)
+	}
+}
+
+// lateTimerContext has a deadline in the past while Err is still nil.
+type lateTimerContext struct{ context.Context }
+
+func (lateTimerContext) Deadline() (time.Time, bool) { return time.Now().Add(-time.Millisecond), true }
