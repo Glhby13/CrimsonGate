@@ -186,6 +186,8 @@ and restart the Oracle container to retry the idempotent loader.
 
 ## Important change history
 
+- 2026-12-27: release notes of stable and `rc` tags no longer say "beta" (`release.yml`); the
+  notes of v1.1.2 to v1.1.5 were corrected. Plugin binaries are unchanged.
 - 2026-12-27: 1.1.5 verification: 2.25 h TCPS soak (179,992 queries), mutual TLS, silent network
   drops (`soak/blackhole_proxy.py`), large results, several datasources sharing small pools, and
   integration on 11g, 21c and 26ai. Found and fixed a pool that stayed stuck after a TLS outage.

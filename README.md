@@ -333,6 +333,7 @@ Package the resulting `dist/` directory inside a top-level `crimsongate-datasour
 
 - **End-to-end API battery:** with the demo stack running (`docker compose --profile oracle-free up -d`), `GRAFANA_URL=http://127.0.0.1:3000 node scripts/e2e-battery.mjs` sends 33 checks through Grafana's query API (read-only guard, error messages, types, limits, macros, time series, concurrency, resource endpoints) and exits non-zero on failure.
 - **Oracle integration tests:** `go test -tags integration -count=1 ./pkg/plugin/` with `CG_IT_REQUIRED=26ai` (or `11g`, `19c`, `21c`) and the matching `CG_IT_<SLOT>_*` variables.
+- **Silent network drops:** [`testdata/oracle/soak/blackhole_proxy.py`](testdata/oracle/soak/blackhole_proxy.py) sits between the plugin and Oracle and stops forwarding without closing connections, like an idle timeout on a firewall or NAT (see the [soak README](testdata/oracle/soak/README.md)).
 
 
 ```bash
@@ -354,6 +355,7 @@ For local multi-version Oracle testing (11g / 19c / 21c / 26ai), TCPS verificati
 - CrimsonGate follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`).
 - Stable releases are tagged `vX.Y.Z`; pre-releases use `vX.Y.Z-beta` or `vX.Y.Z-rc.N`.
 - Release workflows automatically build multi-arch Linux binaries (`amd64` + `arm64`), package the plugin zip, and attach SHA-256 checksums to GitHub Releases.
+- Only `-beta` tags are called beta. No release is signed by Grafana yet (see [Allow the Unsigned Plugin](#3-allow-the-unsigned-plugin)).
 - Full release notes are maintained in [CHANGELOG.md](CHANGELOG.md).
 
 ## Security
