@@ -4,6 +4,8 @@ Versions follow Semantic Versioning (`MAJOR.MINOR.PATCH`; pre-releases use `-bet
 
 ## Unreleased
 
+- Release notes of stable versions no longer call the build "beta"; only `-beta` tags do. The plugin itself is unchanged.
+
 ## 1.1.5 (2026-12-27)
 
 - **Consistent timeout message:** a query that ran past the query timeout could report "database connection lost" or a cancel code depending on timing; it now always says the query timeout was exceeded. Queries still waiting for a connection when the datasource settings are saved now say so instead of "Oracle operation failed".

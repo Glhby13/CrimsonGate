@@ -83,12 +83,14 @@ jobs:
         run: |
           set -euo pipefail
           flags=(--title "CrimsonGate ${VERSION}" --notes-file -)
+          header="Unsigned build (not signed by Grafana)."
           if [[ "${GITHUB_REF_NAME}" == *-beta* ]]; then
             flags+=(--prerelease)
+            header="Unsigned beta build."
           else
             flags+=(--draft)
           fi
           notes="$(awk -v v="## ${VERSION}" 'index($0, v) == 1 {f=1; next} /^## / && f {exit} f' CHANGELOG.md)"
-          printf 'Unsigned beta build. Install: see README "Installation".\n\n%s\n' "${notes}" |
+          printf '%s Install: see README "Installation".\n\n%s\n' "${header}" "${notes}" |
             gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --verify-tag "${flags[@]}" \
               "package/${PLUGIN_ID}-${VERSION}.zip" "package/${PLUGIN_ID}-${VERSION}.zip.sha256"
